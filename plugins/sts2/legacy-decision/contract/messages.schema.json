@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sts2decision/messages.schema.json",
+  "title": "Control & telemetry messages (besides observation/action)",
+  "description": "All frames share envelope {v,type,session,seq}. This schema enumerates the control/telemetry types from PROTOCOL.md \u00a73.",
+  "type": "object",
+  "required": ["v", "type"],
+  "additionalProperties": true,
+  "properties": {
+    "v": { "type": "integer", "const": 1 },
+    "session": { "type": "string" },
+    "seq": { "type": "integer", "minimum": 0 },
+    "type": {
+      "type": "string",
+      "enum": ["hello", "hello_ack", "heartbeat", "state_reset", "sensor", "run_result", "config", "hold"]
+    }
+  },
+  "oneOf": [
+    {
+      "description": "shell -> brain handshake",
+      "properties": {
+        "type": { "const": "hello" },
+        "protocol_version": { "type": "integer" },
+        "character": { "type": ["string", "null"] },
+        "capabilities": { "type": "object", "additionalProperties": true }
+      }
+    },
+    {
+      "description": "brain -> shell handshake ack",
+      "properties": {
+        "type": { "const": "hello_ack" },
+        "protocol_version": { "type": "integer" },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "memory_enabled": { "type": "boolean" },
+            "history_window_N": { "type": "integer" },
+            "min_sample_for_annotation": { "type": "integer" },
+            "reflex_timeout_ms": { "type": "integer" },
+            "model": { "type": "string" },
+            "thinking": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    {
+      "description": "liveness ping (bidirectional)",
+      "properties": { "type": { "const": "heartbeat" } }
+    },
+    {
+      "description": "shell -> brain new run begins",
+      "properties": {
+        "type": { "const": "state_reset" },
+        "character": { "type": ["string", "null"] },
+        "run_index": { "type": ["integer", "null"] }
+      }
+    },
+    {
+      "description": "shell -> brain objective event stream",
+      "properties": {
+        "type": { "const": "sensor" },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "additionalProperties": true,
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["card_playable_unplayed", "card_stuck", "card_offered", "card_taken", "card_skipped", "relic_obtained", "event_choice_result", "encounter_result", "shop_purchase"]
+              },
+              "id": { "type": ["string", "null"] },
+              "character": { "type": ["string", "null"] },
+              "floor": { "type": ["integer", "null"] },
+              "win": { "type": ["boolean", "null"] },
+              "hp_delta": { "type": ["number", "null"] },
+              "gold_delta": { "type": ["number", "null"] },
+              "price_paid": { "type": ["integer", "null"] },
+              "opt_index": { "type": ["integer", "null"] },
+              "detail": { "type": "object", "additionalProperties": true }
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "shell -> brain end of run stats",
+      "properties": {
+        "type": { "const": "run_result" },
+        "result": { "type": "string", "enum": ["victory", "defeat"] },
+        "character": { "type": ["string", "null"] },
+        "floor": { "type": ["integer", "null"] },
+        "ascension": { "type": ["integer", "null"] },
+        "killed_by": { "type": ["string", "null"] },
+        "final_deck_ids": { "type": "array", "items": { "type": "string" } },
+        "final_relic_ids": { "type": "array", "items": { "type": "string" } },
+        "structured_digest": { "type": "object", "additionalProperties": true }
+      }
+    },
+    {
+      "description": "brain -> shell runtime config + memory snapshot",
+      "properties": {
+        "type": { "const": "config" },
+        "fallback_enabled": { "type": ["boolean", "null"] },
+        "reflex_timeout_ms": { "type": ["integer", "null"] },
+        "memory_snapshot": {
+          "type": ["object", "null"],
+          "description": "light per-entity ratings so the reflex path can decide offline; keyed by entity id",
+          "additionalProperties": true
+        }
+      }
+    },
+    {
+      "description": "brain -> shell backpressure",
+      "properties": {
+        "type": { "const": "hold" },
+        "reason": { "type": ["string", "null"] }
+      }
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "host": "127.0.0.1",
+  "port": 8753,
+  "history_window_N": 5,
+  "min_sample_for_annotation": 3,
+  "reflex_timeout_ms": 200,
+  "logs_dir": "logs",
+  "decision_log": true,
+  "decision_log_cap": 300,
+  "memory_enabled": true,
+  "memory_dir": "memory",
+  "lang": "zh",
+  "llm_base_url": "http://127.0.0.1:11434/v1",
+  "llm_model": "qwen2.5:7b-16k",
+  "llm_api_key": "ollama",
+  "llm_thinking": false,
+  "llm_temperature": 0.2,
+  "llm_max_tokens": 512,
+  "llm_offline": false
+}

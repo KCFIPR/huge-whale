@@ -1,0 +1,29 @@
+{
+  "name": "dsh-da-feiyu",
+  "version": "0.2.1",
+  "private": true,
+  "description": "The Da Feiyu persona for DeepSeek Harness.",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./plugins/persona-memory/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./plugins/persona-memory/locale/*.json",
+    "./icon": "./plugins/persona-memory/icon.svg"
+  },
+  "files": ["index.js", "cordis.patch.yml", "plugins/persona-memory"],
+  "dsh": {
+    "bundle": {
+      "patch": "./plugins/persona-memory/cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-plugin-manager"]
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0",
+    "node": ">=22"
+  }
+}

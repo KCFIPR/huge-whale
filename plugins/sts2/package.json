@@ -1,0 +1,15 @@
+{
+  "name": "dsh-da-feiyu-sts2",
+  "version": "0.2.6",
+  "private": true,
+  "description": "Slay the Spire 2 gameplay decisions and run history for DeepSeek Harness",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": ["index.js", "decision.js", "bridge.js", "stats.js", "strategy.js", "cordis.patch.yml", "locale/*.json", "icon.svg"],
+  "engines": { "dsh": ">=0.2.2-rc.1 <0.3.0-0", "node": ">=22" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

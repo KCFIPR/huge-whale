@@ -1,0 +1,5 @@
+- insert:
+    - id: dafeiyu
+      name: dsh-da-feiyu
+      config:
+        personaPresets: [standard]

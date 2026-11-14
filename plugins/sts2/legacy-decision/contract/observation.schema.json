@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sts2decision/observation.schema.json",
+  "title": "Observation (shell -> brain)",
+  "type": "object",
+  "required": ["v", "type", "session", "seq", "phase"],
+  "additionalProperties": true,
+  "properties": {
+    "v": { "type": "integer", "const": 1 },
+    "type": { "const": "observation" },
+    "session": { "type": "string" },
+    "seq": { "type": "integer", "minimum": 0 },
+    "phase": {
+      "type": "string",
+      "enum": ["combat", "map", "event", "rewards", "card_reward", "relic", "rest", "shop", "game_over", "menu", "card_select"]
+    },
+    "character": { "type": ["string", "null"] },
+
+    "player": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "hp": { "type": ["integer", "null"] },
+        "max_hp": { "type": ["integer", "null"] },
+        "block": { "type": ["integer", "null"] },
+        "energy": { "type": ["integer", "null"] },
+        "max_energy": { "type": ["integer", "null"] },
+        "stars": { "type": ["integer", "null"] },
+        "gold": { "type": ["integer", "null"] },
+        "relics": { "type": "array", "items": { "$ref": "#/$defs/relicRef" } },
+        "powers": { "type": "array", "items": { "$ref": "#/$defs/powerRef" } },
+        "potions": { "type": "array", "items": { "$ref": "#/$defs/potionRef" } }
+      }
+    },
+
+    "hand": { "type": "array", "items": { "$ref": "#/$defs/cardRef" } },
+    "piles": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "draw": { "type": "array", "items": { "$ref": "#/$defs/idName" } },
+        "discard": { "type": "array", "items": { "$ref": "#/$defs/idName" } },
+        "exhaust": { "type": "array", "items": { "$ref": "#/$defs/idName" } }
+      }
+    },
+    "enemies": { "type": "array", "items": { "$ref": "#/$defs/enemyRef" } },
+
+    "options": { "type": "array", "items": { "$ref": "#/$defs/option" } },
+    "extras": { "type": "object", "additionalProperties": true },
+
+    "game_over": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "result": { "type": "string", "enum": ["victory", "defeat"] },
+        "floor": { "type": ["integer", "null"] },
+        "killed_by": { "type": ["string", "null"] },
+        "final_deck_ids": { "type": "array", "items": { "type": "string" } },
+        "final_relic_ids": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  },
+
+  "$defs": {
+    "idName": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": true,
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": ["string", "null"] }
+      }
+    },
+    "cardRef": {
+      "type": "object",
+      "required": ["index", "id"],
+      "additionalProperties": true,
+      "properties": {
+        "index": { "type": "integer", "minimum": 1 },
+        "id": { "type": "string" },
+        "name": { "type": ["string", "null"] },
+        "cost": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "properties": {
+            "energy": { "type": ["integer", "null"] },
+            "stars": { "type": ["integer", "null"] },
+            "x": { "type": "boolean" }
+          }
+        },
+        "type": { "type": ["string", "null"] },
+        "target": { "type": ["string", "null"], "enum": ["single_enemy", "all_enemy", "self", "none", null] },
+        "playable": { "type": "boolean" },
+        "upgrade_level": { "type": ["integer", "null"] },
+        "rarity": { "type": ["string", "null"] },
+        "description": { "type": ["string", "null"] }
+      }
+    },
+    "relicRef": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": true,
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": ["string", "null"] },
+        "counters": { "type": "object", "additionalProperties": true },
+        "description": { "type": ["string", "null"] }
+      }
+    },
+    "powerRef": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": true,
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": ["string", "null"] },
+        "stacks": { "type": ["integer", "null"] }
+      }
+    },
+    "potionRef": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": true,
+      "properties": {
+        "index": { "type": ["integer", "null"], "minimum": 1 },
+        "id": { "type": "string" },
+        "name": { "type": ["string", "null"] },
+        "target": { "type": ["string", "null"] },
+        "description": { "type": ["string", "null"] }
+      }
+    },
+    "enemyRef": {
+      "type": "object",
+      "required": ["slot", "id"],
+      "additionalProperties": true,
+      "properties": {
+        "slot": { "type": "string" },
+        "id": { "type": "string" },
+        "name": { "type": ["string", "null"] },
+        "hp": { "type": ["integer", "null"] },
+        "max_hp": { "type": ["integer", "null"] },
+        "block": { "type": ["integer", "null"] },
+        "powers": { "type": "array", "items": { "$ref": "#/$defs/powerRef" } },
+        "intents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "kind": { "type": "string" },
+              "value": { "type": ["integer", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "option": {
+      "type": "object",
+      "required": ["index", "kind"],
+      "additionalProperties": true,
+      "properties": {
+        "index": { "type": "integer", "minimum": 1 },
+        "kind": {
+          "type": "string",
+          "enum": ["map_node", "event_option", "rest_option", "card", "relic", "reward", "shop_card", "shop_relic", "shop_potion", "proceed", "other"]
+        },
+        "id": { "type": ["string", "null"] },
+        "name": { "type": ["string", "null"] },
+        "price": { "type": ["integer", "null"] },
+        "affordable": { "type": ["boolean", "null"] },
+        "description": { "type": ["string", "null"] },
+        "meta": { "type": "object", "additionalProperties": true }
+      }
+    }
+  }
+}

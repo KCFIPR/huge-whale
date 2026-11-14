@@ -1,0 +1,23 @@
+node_modules/
+dist/
+lib/types/
+.scratch/
+/.codex/
+/NVIDIA Corporation/
+/docs/research/
+/local-deploy-sts2.ps1
+*.log
+.DS_Store
+plugins/sts2/mod/.godot/
+plugins/sts2/mod/packages/
+plugins/sts2/mod/bin/
+plugins/sts2/mod/obj/
+plugins/sts2/mod/llm_config.json
+plugins/sts2/tools/**/bin/
+plugins/sts2/tools/**/obj/
+plugins/sts2/legacy-decision/**/__pycache__/
+plugins/sts2/legacy-decision/logs/
+plugins/sts2/legacy-decision/config.json
+plugins/sts2/legacy-decision/memory/*.json
+!plugins/sts2/legacy-decision/memory/_seeds.example.json
+refer_repo/

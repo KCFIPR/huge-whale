@@ -1,0 +1,9 @@
+{
+  "lang": "zh",
+  "brain_host": "127.0.0.1",
+  "brain_port": 8753,
+  "enable_debug_unlocks": false,
+  "character": "IRONCLAD",
+  "seed": "",
+  "hp_multiplier": 1.0
+}

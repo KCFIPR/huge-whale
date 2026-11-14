@@ -1,0 +1,20 @@
+{
+  "_comment": "人工种子示例：复制到 memory/_seeds.json 生效。'*' 为角色无关的通用种子；用角色名（如 IRONCLAD）做角色级覆盖。seed_note 不受样本门槛限制，始终注入。",
+  "*": {
+    "enemies": {
+      "the_maw": "蓄力回合务必满格挡，优先清场上的召唤物",
+      "taskmaster": "先集火小怪，避免被叠加强化"
+    },
+    "events": {
+      "cursed_altar": "取遗物通常值，但扣血事件对低血流不划算"
+    },
+    "relics": {
+      "philosophers_stone": "开局强力但让敌人也加力量，速攻流更合适"
+    }
+  },
+  "IRONCLAD": {
+    "cards": {
+      "sentinel": "护盾流核心，几乎必拿"
+    }
+  }
+}

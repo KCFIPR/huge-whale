@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sts2decision/action.schema.json",
+  "title": "Action (brain -> shell)",
+  "type": "object",
+  "required": ["v", "type", "session", "reply_to", "phase", "actions"],
+  "additionalProperties": true,
+  "properties": {
+    "v": { "type": "integer", "const": 1 },
+    "type": { "const": "action" },
+    "session": { "type": "string" },
+    "reply_to": { "type": "integer", "minimum": 0, "description": "must equal the seq of the observation being answered" },
+    "phase": {
+      "type": "string",
+      "enum": ["combat", "map", "event", "rewards", "card_reward", "relic", "rest", "shop", "game_over", "menu", "card_select"]
+    },
+    "actions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/atomicAction" }
+    },
+    "choose_index": { "type": ["integer", "null"], "minimum": 0, "description": "selection phases: matched option.index (0/absent = skip)" },
+    "buy_indices": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "shop: option.index list to buy; empty = leave" },
+    "raw": { "type": ["string", "null"], "description": "optional model original text, for log/replay only" },
+    "meta": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "properties": {
+        "source": { "type": "string", "enum": ["llm", "fallback", "reflex", "human"] },
+        "confidence": { "type": ["number", "null"] }
+      }
+    }
+  },
+  "$defs": {
+    "atomicAction": {
+      "type": "object",
+      "required": ["op"],
+      "additionalProperties": true,
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": ["play_card", "use_potion", "end_turn", "choose_option", "take_reward", "pick_card_reward", "pick_relic", "buy_item", "leave_shop", "proceed"]
+        },
+        "card_index": { "type": ["integer", "null"], "minimum": 1 },
+        "potion_index": { "type": ["integer", "null"], "minimum": 1 },
+        "target_slot": { "type": ["string", "null"], "description": "enemy slot letter e.g. A/B" },
+        "option_index": { "type": ["integer", "null"], "minimum": 1 },
+        "reward_index": { "type": ["integer", "null"], "minimum": 1 }
+      }
+    }
+  }
+}
