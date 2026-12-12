@@ -8,7 +8,11 @@ window.__ModuleLoader__.load({
         presets: 'Persona presets',
         extractFromPresets: 'Automatic memory extraction',
         recallPresets: 'Automatic memory recall',
-        reflectionPresets: 'Short-term reflection',
+        reflectionPresets: 'Post-turn reflection, mood and relationship',
+        idleReflectionPresets: 'Idle reflection',
+        idleReflectionProvider: 'Idle reflection model provider',
+        idleReflectionModel: 'Idle reflection model ID',
+        idleRouteHint: 'Set both fields to use a dedicated model. Leave both empty to use the memory model or the session model.',
         proactivePresets: 'Proactive messages',
         evolutionEnabled: 'Evolve persona from verified memories',
         diaryEnabled: 'Keep a daily diary for observed sessions',
@@ -23,7 +27,11 @@ window.__ModuleLoader__.load({
         presets: '启用人格的预设',
         extractFromPresets: '自动抽取记忆的预设',
         recallPresets: '自动召回记忆的预设',
-        reflectionPresets: '启用短期自省的预设',
+        reflectionPresets: '启用轮后自省、情绪与关系的预设',
+        idleReflectionPresets: '启用空闲自省的预设',
+        idleReflectionProvider: '空闲自省供应商 ID',
+        idleReflectionModel: '空闲自省模型 ID',
+        idleRouteHint: '同时填写两个字段可指定独立模型。同时留空会沿用记忆模型或会话模型。',
         proactivePresets: '允许主动发言的预设',
         evolutionEnabled: '根据记忆证据演化人格',
         diaryEnabled: '为已观察的会话生成日记',
@@ -41,7 +49,7 @@ window.__ModuleLoader__.load({
       .dafeiyu-config label { font-weight: 600; }
       .dafeiyu-config .dafeiyu-check { display: flex; gap: 8px; align-items: center; font-weight: 400; }
       .dafeiyu-config p { margin: 0; color: var(--dsw-alias-label-secondary); }
-      .dafeiyu-config textarea {
+      .dafeiyu-config textarea, .dafeiyu-config input[type="text"] {
         box-sizing: border-box; width: 100%; padding: 8px 10px; border-radius: 8px;
         border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1);
         color: inherit; resize: vertical; font: inherit;
@@ -54,7 +62,9 @@ window.__ModuleLoader__.load({
       .dafeiyu-config button:disabled { opacity: .5; }
     `
 
-    const listFields = ['personaPresets', 'extractFromPresets', 'recallPresets', 'reflectionPresets', 'proactivePresets']
+    const listFields = ['personaPresets', 'extractFromPresets', 'recallPresets', 'reflectionPresets',
+      'idleReflectionPresets', 'proactivePresets']
+    const modelFields = ['idleReflectionProvider', 'idleReflectionModel']
     const toggles = ['evolutionEnabled', 'diaryEnabled']
 
     function PresetForm({ form, t }) {
@@ -63,20 +73,22 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = useState('')
       const { value, revision, writable } = form.state
       const saved = Object.fromEntries([
-        ...listFields.map(key => [key, value[key].join('\n')]),
+        ...listFields.map(key => [key, (value[key] ?? []).join('\n')]),
+        ...modelFields.map(key => [key, value[key] ?? '']),
         ...toggles.map(key => [key, value[key]]),
       ])
       const editing = { ...saved, ...draft?.fields }
       const pending = status === 'saving'
       const changed = Object.keys(editing).filter(key => editing[key] !== saved[key])
+      const completeRoute = Boolean(editing.idleReflectionProvider.trim()) === Boolean(editing.idleReflectionModel.trim())
 
       async function save(event) {
         event.preventDefault()
-        if (!writable || pending || !draft || !changed.length) return
+        if (!writable || pending || !draft || !changed.length || !completeRoute) return
         const ops = changed.map(key => {
           const value = listFields.includes(key)
             ? [...new Set(editing[key].split(/\r?\n/).map(value => value.trim()).filter(Boolean))]
-            : editing[key]
+            : modelFields.includes(key) ? editing[key].trim() : editing[key]
           return { op: 'set', path: [key], value }
         })
         setStatus('saving')
@@ -106,10 +118,17 @@ window.__ModuleLoader__.load({
             'aria-describedby': `${id}-hint`, onChange: event => edit(key, event.target.value),
           }),
         ]),
+        h('p', { id: `${id}-idle-route` }, t('idleRouteHint')),
+        ...modelFields.flatMap(key => [
+          h('label', { key: `label-${key}`, htmlFor: `${id}-${key}` }, t(key)),
+          h('input', { key, type: 'text', id: `${id}-${key}`, value: editing[key], spellCheck: false,
+            readOnly: pending || !writable, 'aria-describedby': `${id}-idle-route`,
+            onChange: event => edit(key, event.target.value) }),
+        ]),
         ...toggles.map(key => h('label', { key, className: 'dafeiyu-check' },
           h('input', { type: 'checkbox', checked: editing[key], disabled: pending || !writable,
             onChange: event => edit(key, event.target.checked) }), t(key))),
-        h('button', { type: 'submit', disabled: pending || !writable || !changed.length },
+        h('button', { type: 'submit', disabled: pending || !writable || !changed.length || !completeRoute },
           t(pending ? 'saving' : 'save')),
         status && status !== 'saving' ? h('p', { role: 'status' }, t(status)) : null,
       )

@@ -11,7 +11,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "host.js", "memory.js", "embeddings.js", "cognition.js", "behavior.js", "tools.js", "cordis.patch.yml", "data/persona.core.json", "data/self.seed.md", "locale/*.json", "icon.svg"],
+  "files": ["index.js", "client.js", "host.js", "memory.js", "embeddings.js", "cognition.js", "social.js", "behavior.js", "tools.js", "transcript.js", "cordis.patch.yml", "data/persona.core.json", "data/self.seed.md", "locale/*.json", "icon.svg"],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

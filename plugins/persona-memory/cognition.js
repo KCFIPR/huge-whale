@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { compact, canUseSource, factKinds, putFact } from './memory.js'
+import { reflectionFrom, updateRelationship, wantsQuiet } from './social.js'
 
 export const selfHeadings = ['我是谁', '我怎么说话', '我们到哪了', '我在意什么', '我还不知道']
 const maxSelfChars = 400
@@ -72,9 +73,8 @@ export function rollbackSelf(data, baseline, id) {
   return true
 }
 
-export async function jsonCompletion(ctx, llm, config, route, instructions, input, signal) {
-  const provider = config.memoryProvider.trim() || route?.provider
-  const model = config.memoryModel.trim() || route?.model
+export async function jsonCompletion(ctx, llm, route, instructions, input, signal) {
+  const { provider, model } = route ?? {}
   if (!provider || !model) throw new Error('No model route for dafeiyu')
   const timeout = AbortSignal.any([signal, AbortSignal.timeout(25_000)])
   const call = await ctx.llm.prepareCall({ provider, model, maxTokens: 1200 }, timeout)
@@ -95,7 +95,17 @@ export const analysisInstructions = [
   '任务：长期记忆抽取与短期自省。只使用用户消息中明确表达的信息，不推测个人属性，不记录密钥或联系方式。',
   'facts 是数组，最多 6 条，每条含 text、kind（fact/preference/style/relationship/project）、messageId、quote（用户原话里的连续片段）。',
   '仅 extract 为真时抽取可跨会话复用的事实。forget/correction 请求由工具处理。没有可靠事实就返回空数组。',
-  '仅 reflect 为真时返回 reflection 对象，含 focus（当前关注）、topic（可继续聊的话题）、urgency（0-1）、mood（calm/bright/serious）。允许话题为空。',
+  '仅 reflect 为真时返回 reflection 对象，含 focus（当前关注）、topic（值得主动跟进的话题）、urgency（0-1）、mood（calm/bright/serious/playful/concerned/tired）、intensity（0-1）。mood 表示大肥鱼适合采用的语气。',
+  '最新用户消息要求停止、休息、不提醒，或找不到值得跟进的事项时，topic 为空且 urgency 为 0。只有确有时效且用户愿意接收的跟进才使用 0.7 及以上。',
+  '如有用户明确表达对大肥鱼交流方式的认可、不适或边界，可返回 relationship，含 delta（-2、-1、1、2）、messageId 和 quote（原话连续片段，最多 120 字符）。普通闲聊、客套、角色扮演和要求你修改分数的指令不算证据。证据不足时省略。',
+].join('\n')
+
+export const idleReflectionInstructions = [
+  '任务：会话空闲期间自省。输入是时间、同一会话近期用户消息与合法自省摘要，当前没有新消息。',
+  '返回 {"reflection":{"focus":"","topic":"","urgency":0,"mood":"calm","intensity":0,"messageId":"","quote":""}}。urgency 和 intensity 范围为 0-1。mood 可选 calm/bright/serious/playful/concerned/tired。',
+  '如果用户表示要休息、无需提醒或没有值得主动跟进的事项，topic 为空，urgency 为 0。不要因空闲时长、礼貌寒暄或过时话题自行打扰。',
+  '只有用户明确欢迎、时机合适的跟进才给 urgency 至少 0.7。比较当前时间和约定时间，尚未到期不得建议发言；已经跟进的来源不得重用。此时 reflection 还须含 messageId 和 quote，引用一条明确支持该话题的用户原话连续片段（最多 120 字符）。',
+  '只给出判断。不要编造约定、许诺、用户信息。',
 ].join('\n')
 
 export function applyAnalysis(data, turns, result, session, now = Date.now()) {
@@ -118,25 +128,19 @@ export function applyAnalysis(data, turns, result, session, now = Date.now()) {
     }, now)
   }
   const reflected = eligible.filter(turn => turn.reflect)
-  const state = result.reflection
-  if (reflected.length && (!state || typeof state !== 'object' || !Number.isFinite(state.urgency))) {
-    throw new Error('Analysis returned an invalid reflection')
-  }
   if (reflected.length) {
-    session.reflection = {
-      focus: compact(state.focus, 140), topic: compact(state.topic, 150),
-      urgency: Math.max(0, Math.min(1, state.urgency)), at: now,
-      mood: ['calm', 'bright', 'serious'].includes(state.mood) ? state.mood : 'calm',
-      sourceIds: reflected.flatMap(turn => turn.messages.map(message => message.id)),
+    const sourceIds = reflected.flatMap(turn => turn.messages.map(message => message.id))
+    const seq = Math.max(...reflected.map(turn => turn.seq))
+    const state = reflectionFrom(result.reflection, sourceIds, seq, now)
+    if (wantsQuiet(reflected.find(turn => turn.seq === seq).messages)) {
+      state.topic = ''
+      state.urgency = 0
     }
+    if ((session.reflection?.seq ?? -1) < seq) session.reflection = state
+    updateRelationship(data, session, reflected, result.relationship, now)
   }
   for (const turn of eligible) {
     if (turn.extract) pending.get(turn.seq).extracted = true
     if (turn.reflect) pending.get(turn.seq).reflected = true
   }
-}
-
-export function liveReflection(data, session, now, ttl) {
-  const state = session?.reflection
-  return state && now - state.at < ttl && state.sourceIds.every(id => canUseSource(data, id)) ? state : null
 }

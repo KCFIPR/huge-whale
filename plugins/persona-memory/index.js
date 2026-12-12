@@ -1,4 +1,4 @@
-import { constants } from 'node:fs'
+import { constants, readFileSync } from 'node:fs'
 import { copyFile, mkdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -18,12 +18,17 @@ export const Config = Schema.object({
   extractFromPresets: presets(),
   recallPresets: presets(),
   reflectionPresets: presets(),
+  idleReflectionPresets: presets(),
   proactivePresets: presets(),
   evolutionEnabled: Schema.boolean().default(false).volatile(),
   diaryEnabled: Schema.boolean().default(false).volatile(),
   humanSources: Schema.array(Schema.string()).default(['user']),
   memoryProvider: Schema.string().default(''),
   memoryModel: Schema.string().default(''),
+  idleReflectionProvider: Schema.string().default('').volatile(),
+  idleReflectionModel: Schema.string().default('').volatile(),
+  idleReflectionIntervalMinutes: Schema.natural().min(1).max(180).default(15),
+  idleReflectionMaxChecks: Schema.natural().min(1).max(24).default(4),
   embeddingEndpoint: Schema.string().default(''),
   embeddingModel: Schema.string().default(''),
   embeddingKeyEnv: Schema.string().default(''),
@@ -58,18 +63,35 @@ function renderCore(text) {
 
 async function loadDocument(ctx, dataDir, filename, seedName, parse) {
   const seed = new URL(`./data/${seedName}`, import.meta.url)
-  const fallback = parse(await readFile(seed, 'utf8'))
   const path = join(dataDir, filename)
+  let value = parse(await readFile(seed, 'utf8'))
+  let lastText
+  let lastError
+
+  function warn(error) {
+    const code = error.code ?? error.name
+    if (code !== lastError) ctx.logger.warn('dafeiyu: %s (%s); keeping the last valid persona text', filename, code)
+    lastError = code
+  }
+
   try {
-    try {
-      await copyFile(seed, path, constants.COPYFILE_EXCL)
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error
-    }
-    return parse(await readFile(path, 'utf8'))
+    await copyFile(seed, path, constants.COPYFILE_EXCL)
   } catch (error) {
-    ctx.logger.warn(`dafeiyu: could not use ${path} (${error.code ?? error.message}); using bundled seed`)
-    return fallback
+    if (error.code !== 'EEXIST') warn(error)
+  }
+
+  return () => {
+    try {
+      const text = readFileSync(path, 'utf8')
+      if (text !== lastText) {
+        lastText = text
+        value = parse(text)
+        lastError = undefined
+      }
+    } catch (error) {
+      warn(error)
+    }
+    return value
   }
 }
 
@@ -82,7 +104,7 @@ export async function apply(ctx, config) {
   const profile = ctx.get('profileContext')?.name ?? 'default'
   const memoryDir = join(dataDir, 'profiles', `profile-${encodeURIComponent(profile)}`)
   await mkdir(memoryDir, { recursive: true })
-  const [core, self, io, llm, { defineTool }] = await Promise.all([
+  const [readCore, readSelf, io, llm, { defineTool }] = await Promise.all([
     loadDocument(ctx, dataDir, 'persona.core.json', 'persona.core.json', renderCore),
     loadDocument(ctx, dataDir, 'self.md', 'self.seed.md', validateSelf),
     importHost('@deepseek-ai/dsh-atomic-write'),
@@ -99,21 +121,22 @@ export async function apply(ctx, config) {
   const topLevel = agent => {
     const header = agent?.session.header
     return !!header && header.origin !== 'subagent' && header.parentSession === undefined
-      && ctx.agents.roots().some(root => root.id === agent.id)
+      && (header.delegationDepth ?? 0) === 0 && ctx.agents.get(agent.id) === agent
   }
   const forSelectedPreset = read => ({ agent }) => topLevel(agent)
     && config.personaPresets.get().some(preset => preset.trim() === agent.session.header.agentPreset) ? read() : ''
 
   ctx.effect(function* () {
     yield ctx.systemPrompt.section({
-      name: 'dafeiyu:core', order: 1, text: forSelectedPreset(() => core), interpolate: false,
+      name: 'dafeiyu:core', order: 1, text: forSelectedPreset(readCore), interpolate: false,
     })
-    yield ctx.systemPrompt.section({
-      name: 'dafeiyu:self', order: 2, text: forSelectedPreset(() => currentSelf(store.data, self)), interpolate: false,
+    yield ctx.systemPrompt.context({
+      name: 'dafeiyu:self', order: 129,
+      text: forSelectedPreset(() => `大肥鱼当前的自述：\n${currentSelf(store.data, readSelf())}`), interpolate: false,
     })
   }, 'dafeiyu.persona')
   startBehavior(ctx, {
-    store, config, llm, defineTool, baseline: self, generatedPath: join(memoryDir, 'self.generated.md'),
+    store, config, llm, defineTool, readSelf, generatedPath: join(memoryDir, 'self.generated.md'),
     writeFileAtomic: io.writeFileAtomic, topLevel, embeddings,
   })
 }
