@@ -1,0 +1,11 @@
+{
+  "name": "dsh-da-feiyu-market-intel",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A-share, US equity, gold and financial news research for DeepSeek Harness",
+  "type": "module",
+  "exports": { ".": "./index.js" },
+  "files": ["index.js", "host.js", "market.js", "quotes.js", "news.js", "data.js", "cordis.patch.yml", "UPSTREAM.md"],
+  "engines": { "dsh": ">=0.2.2-rc.1 <0.3.0-0", "node": ">=22" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
