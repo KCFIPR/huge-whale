@@ -1,0 +1,53 @@
+{
+  "name": "dsh-da-feiyu-dst",
+  "version": "0.2.4",
+  "private": true,
+  "description": "Command-driven Don't Starve Together assistance for DeepSeek Harness",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./knowledge": "./knowledge/index.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "bridge.js",
+    "decision.js",
+    "agent.js",
+    "skills.js",
+    "world.js",
+    "knowledge",
+    "tools/knowledge",
+    "cordis.patch.yml",
+    "mod/modmain.lua",
+    "mod/modinfo.lua",
+    "mod/scripts/dafeiyu_actor.lua",
+    "mod/scripts/dafeiyu_walk.lua",
+    "mod/scripts/dafeiyu_scan.lua",
+    "mod/scripts/dafeiyu_map.lua",
+    "mod/scripts/dafeiyu_watch.lua",
+    "mod/scripts/dafeiyu_bridge_config.lua.example",
+    "mod/scripts/widgets"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0",
+    "node": ">=22"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
+  },
+  "dependencies": {
+    "fflate": "0.8.2",
+    "luaparse": "0.3.1"
+  }
+}

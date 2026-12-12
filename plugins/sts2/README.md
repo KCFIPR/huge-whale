@@ -38,7 +38,7 @@ dsh 可指定模型。未指定时沿用部署默认模型。`decisionTimeoutMs`
 - 对局结束后后台生成复盘。报告保存在数据目录的 `reviews/`，可在观战页查看当前对局报告。相关经验保存在 `strategy.json`，按角色、阶段、血量压力和机制每次最多召回三条。模型请求失败的复盘会保留待重试。
 - 每个 dsh profile 默认在 `$DSH_HOME/dafeiyu-sts2/profile-<profile>/` 保存 `stats.json` 和决策日志。日志保留本局全部决策及此前最近 100 条。没有设置 `DSH_HOME` 时使用用户目录的 `.dsh`。决策日志记录实际请求的供应商、模型、尝试次数和失败原因。
 - 同一 dsh profile 启用人格记忆后，局末和已下发的决策会进入共享记忆。弹幕会话可用 `game_recall` 查询，默认流 ID 为 `sts2-local`。决策日志记录下发动作，实际结局以游戏上报为准。
-- 可用 `python legacy-decision/tools/viewer.py --logs <dataDir>` 查看决策日志。新记录会显示该次请求的局内窗口、提交给 dsh 模型服务的系统提示与用户消息，以及收到的模型正文。Python 观战工具独立运行，dsh 决策流程无需启动 Python。
+- 启用 [统一游戏观测](../game-viewer/README.md) 后，在同一页面切换杀戮尖塔 2 与饥荒。STS2 详情包含局内窗口、模型请求、模型正文、已下发动作和已生成的对局复盘。
 
 ## 构建和验证
 

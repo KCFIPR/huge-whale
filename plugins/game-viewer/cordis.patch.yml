@@ -1,0 +1,4 @@
+- insert:
+    - id: dafeiyu-game-viewer
+      name: dsh-da-feiyu-game-viewer
+      config: {}

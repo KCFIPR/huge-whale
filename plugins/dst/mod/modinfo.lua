@@ -1,0 +1,10 @@
+name = "大肥鱼"
+description = "在联机版地表私房对当前角色发出具体指令，或启动入夜前的自主备料和制作任务。"
+author = "大肥鱼"
+version = "0.2.4"
+api_version = 10
+dst_compatible = true
+dont_starve_compatible = false
+client_only_mod = false
+all_clients_require_mod = true
+server_filter_tags = { "dafeiyu" }

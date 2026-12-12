@@ -1,0 +1,4 @@
+- insert:
+    - id: dafeiyu-dst
+      name: dsh-da-feiyu-dst
+      config: {}

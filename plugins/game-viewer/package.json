@@ -1,0 +1,11 @@
+{
+  "name": "dsh-da-feiyu-game-viewer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local game timeline and decision viewer for DeepSeek Harness",
+  "type": "module",
+  "exports": { ".": "./index.js" },
+  "files": ["index.js", "viewer.js", "data.js", "public", "cordis.patch.yml"],
+  "engines": { "dsh": ">=0.2.2-rc.1 <0.3.0-0", "node": ">=22" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

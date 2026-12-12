@@ -1,0 +1,11 @@
+return {
+    port = 8764,
+    token = "replace_with_your_pairing_token",
+    -- characters = {
+    --     your_character_prefab = {
+    --         name = "角色模组名称",
+    --         description = "角色特色及专属机制介绍",
+    --         link = "https://steamcommunity.com/sharedfiles/filedetails/?id=...",
+    --     },
+    -- },
+}

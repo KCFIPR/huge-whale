@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>大肥鱼 · 游戏观测</title>
+  <link rel="stylesheet" href="/viewer.css">
+  <script type="module" src="/viewer.js"></script>
+</head>
+<body>
+  <header class="shell">
+    <h1>游戏观测</h1>
+    <nav aria-label="选择游戏">
+      <button type="button" data-game="dst" aria-pressed="true">饥荒联机版</button>
+      <button type="button" data-game="sts2" aria-pressed="false">杀戮尖塔 2</button>
+    </nav>
+    <label class="live"><input id="follow" type="checkbox" checked> 跟随最新</label>
+  </header>
+  <main>
+    <aside class="sessions" aria-label="对局列表">
+      <h2>对局</h2>
+      <div id="sessions"></div>
+    </aside>
+    <section class="timeline" aria-labelledby="timeline-title">
+      <div class="section-head">
+        <div>
+          <h2 id="timeline-title">时间线</h2>
+          <p id="summary" aria-live="polite"></p>
+        </div>
+        <button type="button" id="review" hidden>对局复盘</button>
+      </div>
+      <ol id="events"></ol>
+    </section>
+    <section class="detail" aria-labelledby="detail-title">
+      <div class="section-head">
+        <div>
+          <h2 id="detail-title">事件详情</h2>
+          <p id="detail-meta"></p>
+        </div>
+      </div>
+      <div id="detail"></div>
+    </section>
+  </main>
+</body>
+</html>
