@@ -16,5 +16,6 @@
 
 ## 验证
 
+- 游戏验证需要用 Computer Use 启动、查看或操作界面时，先告诉用户要验证的场景和预计等待时间，获得同意后再使用。
 - JavaScript 使用 Node.js 22 或更新版本。按改动范围用 `node --check` 检查源码，用 `npm pack --dry-run ./plugins/persona-memory` 或 `npm pack --dry-run ./plugins/sts2` 核对包文件。插件加载、配置与生命周期在 dsh 验证。
 - C# mod 用 .NET 9 SDK 构建。命令及 Steam 路径参数见 [游戏插件说明](plugins/sts2/README.md#构建和验证)。
