@@ -4,7 +4,7 @@ lib/types/
 .scratch/
 /.codex/
 /NVIDIA Corporation/
-/docs/research/
+/research/
 *.log
 .DS_Store
 plugins/sts2/mod/.godot/

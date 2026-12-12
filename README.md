@@ -11,7 +11,7 @@
 | [plugins/sts2/](plugins/sts2/README.md) | 独立安装的《杀戮尖塔 2》dsh 插件和游戏 mod |
 | [plugins/dst/](plugins/dst/README.md) | 《饥荒联机版》角色指令、执行和验收 |
 | [plugins/game-viewer/](plugins/game-viewer/README.md) | 饥荒和杀戮尖塔 2 的统一观测页 |
-| [docs/dsh-plugin-development.md](docs/dsh-plugin-development.md) | dsh 插件开发与验证参考 |
+| [tech-docs/dsh-plugin-development.md](tech-docs/dsh-plugin-development.md) | dsh 插件开发与验证参考 |
 | [AGENTS.md](AGENTS.md) | 编码代理的仓库指引 |
 
 ## 设计要点

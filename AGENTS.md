@@ -3,7 +3,7 @@
 ## 项目入口
 
 - 大肥鱼是 DeepSeek Harness（dsh）的插件工作区。对外介绍、安装和配置见 [README.md](README.md)。
-- 改动 dsh 接入前先看 [插件开发参考](docs/dsh-plugin-development.md)，再核对目标宿主版本的 API。以当前宿主实际提供的服务与事件为准。
+- 改动 dsh 接入前先看 [插件开发参考](tech-docs/dsh-plugin-development.md)，再核对目标宿主版本的 API。以当前宿主实际提供的服务与事件为准。
 - `plugins/persona-memory/` 提供人格、记忆和 `dafeiyuMemory` Host 服务。根目录的 `index.js`、`package.json` 和 `cordis.patch.yml` 是现有安装的兼容入口。变更 bundle 元数据时核对这两个入口。
 - `plugins/sts2/` 是独立 bundle。JavaScript 决策端调用 dsh 模型，`mod/` 的 C# 游戏端采集状态和执行动作。`legacy-decision/tools/viewer.py` 用于浏览决策记录。
 

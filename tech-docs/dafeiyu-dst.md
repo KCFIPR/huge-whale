@@ -189,7 +189,7 @@ sequenceDiagram
 
 沿用 `decisions.jsonl` 的 `started/request/decision/plan/dispatch/result/finished` 关联方式。为本地决策记录来源、技能版本、命中规则、材料缺口和停止原因。真实模型调用才计入模型请求。按 `commandId` 汇总模型调用、生成与修正次数、可得的 token 用量、墙钟耗时、游戏时间、动作批数、探索量、失败及接管。旧日志缺少新增字段时仍能在统一观测页查看。
 
-更新 [package.json](../plugins/dst/package.json) 的显式 `files` 列表和 [插件说明](../plugins/dst/README.md)。涉及宿主接入先读 [dsh 插件开发参考](../docs/dsh-plugin-development.md)，核对实际宿主 API。插件数据和临时日志使用现有 profile 或忽略目录。
+更新 [package.json](../plugins/dst/package.json) 的显式 `files` 列表和 [插件说明](../plugins/dst/README.md)。涉及宿主接入先读 [dsh 插件开发参考](dsh-plugin-development.md)，核对实际宿主 API。插件数据和临时日志使用现有 profile 或忽略目录。
 
 ## 7. 验收与实验
 
