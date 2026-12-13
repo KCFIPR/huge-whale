@@ -2,6 +2,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const languages = {
+  strategy: '策略调整', memory: '工作记忆',
   started: '玩家指令', request: '请求模型', decision: '模型返回', plan: '计划就绪', dispatch: '游戏领取动作',
   result: '游戏回执', finished: '任务结论', channel: '频道发言', skill_store: '技能保存',
 }
@@ -33,7 +34,7 @@ function dstEntry(row, sequence) {
   const summary = row.command ?? row.message ?? row.decision?.message ?? row.reason ?? row.plan?.reason
     ?? row.detail ?? row.result ?? row.text ?? row.input?.command ?? row.status ?? ''
   return { id: `dst-${sequence}`, kind: row.type, title: name, subtitle: summary, at: parseTime(row.at),
-    duration: row.elapsedMs, source: row.model ?? (row.source === 'skill' ? '本地技能' : row.source)
+    duration: row.elapsedMs, source: row.model ?? ({ skill: '本地技能', work: '工具作业', trial: '来源试验' }[row.source] ?? row.source)
       ?? (row.type === 'result' ? 'Lua' : undefined), commandId: row.commandId,
     status: row.status ?? row.outcome, detail: row }
 }

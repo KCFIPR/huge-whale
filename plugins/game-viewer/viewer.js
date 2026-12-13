@@ -8,6 +8,9 @@ const assets = new Map([
   ['/viewer', ['index.html', 'text/html; charset=utf-8']],
   ['/viewer.css', ['viewer.css', 'text/css; charset=utf-8']],
   ['/viewer.js', ['viewer.js', 'text/javascript; charset=utf-8']],
+  ['/dst-tasks.js', ['dst-tasks.js', 'text/javascript; charset=utf-8']],
+  ['/exploration.js', ['exploration.js', 'text/javascript; charset=utf-8']],
+  ['/journey.js', ['journey.js', 'text/javascript; charset=utf-8']],
 ])
 
 export async function startViewer({ port, ...directories }) {

@@ -1,4 +1,5 @@
 import { isPrefab } from './decision.js'
+import { rankRoutes } from './routing.js'
 
 const list = value => Array.isArray(value) ? value : []
 const quantity = value => Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
@@ -6,8 +7,8 @@ const cellKey = (x, z) => `${x}:${z}`
 const hasPosition = point => Number.isInteger(point?.x) && Number.isInteger(point?.z)
 const compareId = (a, b) => a < b ? -1 : a > b ? 1 : 0
 
-export function createWorld() {
-  return { tiles: new Map(), visited: new Set(), resources: new Map(), sightings: new Set(),
+export function createWorld(survey, knowledge) {
+  return { survey, knowledge, tiles: new Map(), visited: new Set(), resources: new Map(), sightings: new Set(),
     attempted: new Set(), seen: 0, revealed: 0, bestMissing: Infinity }
 }
 
@@ -51,7 +52,7 @@ export function observeWorld(world, game, deficits, result, step) {
   for (const target of list(game.targets)) {
     if (!['pick', 'pickup'].includes(target?.kind) || !isPrefab(target.item) || !isPrefab(target.prefab)) continue
     const sources = world.resources.get(target.item) ?? new Map()
-    sources.set(target.prefab, { x: map?.x, z: map?.z, at: game.sampledAt })
+    sources.set(target.prefab, { x: target.tileX, z: target.tileZ, at: game.sampledAt })
     world.resources.set(target.item, sources)
     if (!missingItems.has(target.item) || typeof target.id !== 'string' || world.sightings.has(target.id)) continue
     world.sightings.add(target.id)
@@ -71,7 +72,7 @@ export function observeWorld(world, game, deficits, result, step) {
 
 export function exploration(world, game, scope, deficits) {
   const map = game.exploredMap
-  const remaining = Math.min(scope.walkBudget, game.walkRemaining ?? 0)
+  const remaining = Math.min(scope.adaptive ? 384 : scope.walkBudget, game.walkRemaining ?? 0)
   if (!scope.explore || !hasPosition(map) || !list(game.capabilities).includes('walk_to') || remaining < 1) return undefined
   const sources = deficits.flatMap(({ item }) => [...(world.resources.get(item)?.values() ?? [])]).filter(hasPosition)
   const candidates = [...list(map.frontiers), ...list(map.waypoints)].flatMap(target => {
@@ -81,10 +82,12 @@ export function exploration(world, game, scope, deficits) {
     const x = map.x + target.x
     const z = map.z + target.z
     const resourceDistance = sources.length ? Math.min(...sources.map(source => Math.abs(source.x - x) + Math.abs(source.z - z))) : null
-    return [{ id: target.id, x, z, visited: world.visited.has(cellKey(x, z)),
+    return [{ id: target.id, x, z, visited: world.visited.has(cellKey(x, z)), terrain: target.terrain,
+      recovery: target.recovery, roadSteps: quantity(target.roadSteps),
       unknownNeighbors: quantity(target.unknownNeighbors), distance: target.distance, resourceDistance }]
   })
-  candidates.sort((a, b) => Number(a.visited) - Number(b.visited) || b.unknownNeighbors - a.unknownNeighbors
+  if (world.survey && map.survey) rankRoutes(candidates, world, game, scope, deficits.map(d => d.item), world.knowledge)
+  else candidates.sort((a, b) => Number(a.visited) - Number(b.visited) || b.unknownNeighbors - a.unknownNeighbors
     || (a.resourceDistance ?? 0) - (b.resourceDistance ?? 0) || a.distance - b.distance || compareId(a.id, b.id))
   const [chosen] = candidates
   if (!chosen) return undefined
@@ -92,8 +95,10 @@ export function exploration(world, game, scope, deficits) {
   const prefabs = [...new Set(deficits.flatMap(({ item }) => [...(world.resources.get(item)?.keys() ?? [])]))]
     .filter(prefab => !nearby.has(prefab)).slice(0, 3)
   const watch = prefabs.map(prefab => ({ kind: 'entity_seen', prefab, radius: 12 }))
-  if (Number.isFinite(map.seen)) watch.push({ kind: 'new_tiles', count: 4 })
-  return { chosen, candidates, watch, maxSeconds: Math.min(16, Math.max(4, Math.ceil(chosen.distance / 3) + 2)) }
+  const interval = scope.adaptive ? (chosen.recovery ? 12 : chosen.distance >= 24 ? 20 : 16) : 4
+  if (Number.isFinite(map.seen)) watch.push({ kind: 'new_tiles', count: interval })
+  return { chosen, candidates, watch, budget: game.explorationBudget,
+    maxSeconds: Math.min(16, Math.max(4, Math.ceil(chosen.distance / 3) + 2)) }
 }
 
 export function skillState(game, item, scope, world, met) {

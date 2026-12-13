@@ -13,8 +13,8 @@ function indexBy(rows, key) {
 }
 
 const list = value => Array.isArray(value) ? value : []
-const aliases = { torch: /火把|火炬/, axe: /斧/, pickaxe: /镐/, shovel: /铲/, campfire: /营火|篝火|生火/,
-  firepit: /石头火坑|火堆/, researchlab: /科学机器|一本/, backpack: /背包/, twigs: /树枝|枝条/,
+const aliases = { torch: /火把|火炬/, axe: /斧/, pickaxe: /镐/, shovel: /铲/, campfire: /营火|篝火|生火|(?<!石头)火堆/,
+  firepit: /石头火坑|石头火堆/, researchlab: /科学机器|一本/, backpack: /背包/, twigs: /树枝|枝条/,
   cutgrass: /草/, log: /木头|原木|砍树/, flint: /燧石/, rocks: /石头|石块/, berries: /浆果/, carrot: /胡萝卜/ }
 
 export function createKnowledge(data = {}, { mode = 'full', evidence } = {}) {
@@ -29,6 +29,7 @@ export function createKnowledge(data = {}, { mode = 'full', evidence } = {}) {
   const byPrefab = indexBy(resources, 'prefab')
   const tools = entities.filter(e => list(e.toolactions).length)
   const getMechanic = id => mechanics.find(m => m.id === id)
+  const observations = (game, item) => evidence?.sources?.(game, item) ?? []
 
   function getRecipe(id, game) {
     const base = byRecipe.get(id)
@@ -43,7 +44,10 @@ export function createKnowledge(data = {}, { mode = 'full', evidence } = {}) {
   function getToolsFor(action, game) {
     const verb = action.toUpperCase()
     const held = game?.equipment?.hands
-    const result = tools.filter(e => e.toolactions.includes(verb) && (!game || game.inventory?.[e.prefab] > 0 || held === e.prefab))
+    const result = game?.tools ? Object.entries(game.tools)
+      .filter(([id, actions]) => id !== held && isPrefab(id) && game.inventory?.[id] > 0 && actions?.[verb] === true)
+      .map(([prefab]) => ({ prefab, source: 'snapshot.tools', equipped: false }))
+      : tools.filter(e => e.toolactions.includes(verb) && (!game || game.inventory?.[e.prefab] > 0 || held === e.prefab))
       .filter(e => e.prefab !== held || !game?.handActions)
       .map(e => ({ prefab: e.prefab, source: e.source, equipped: e.prefab === held }))
     if (held && game.handActions?.[verb] === true) result.unshift({ prefab: held, source: 'snapshot.handActions', equipped: true })
@@ -67,15 +71,15 @@ export function createKnowledge(data = {}, { mode = 'full', evidence } = {}) {
       const tool = !direct && getToolsFor(t.kind, game).find(e => e.equipped)
       const definition = matches[0]
       const authorized = allowed.includes(t.kind) || (direct && allowed.includes('gather'))
-      const prior = evidence?.lookup(game.actor, t.prefab, t.kind, item)
-      rows.push({ prefab: t.prefab, action: t.kind, distance: t.distance, authorized,
+      const prior = evidence?.lookup(game.actor, t.prefab, t.kind, item, direct ? undefined : t.stage, direct ? undefined : game.season)
+      rows.push({ target: t.id, prefab: t.prefab, action: t.kind, distance: t.distance, authorized,
         stage: unknownStage ? 'unknown' : t.stage, count: unknownStage ? undefined : definition?.count,
         chances: definition?.chances?.length ? definition.chances : undefined,
         delivery: direct ? t.delivery ?? definition?.delivery : definition.delivery,
         source: direct ? 'snapshot.targets' : matches.map(r => r.source),
         ...(direct ? { definition: definition?.source, prior } : {
           requires: t.kind.toUpperCase(), equippedTool: tool?.prefab, toolSource: tool?.source,
-          workLeft: t.workLeft,
+          workLeft: t.workLeft, prior,
         }) })
     }
     return rows.sort((a, b) => Number(b.authorized) - Number(a.authorized) || a.distance - b.distance)
@@ -93,17 +97,19 @@ export function createKnowledge(data = {}, { mode = 'full', evidence } = {}) {
       if (byEntity.get(target?.item)?.type === 'food') wanted.add(target.item)
     }
     const materials = [...wanted].filter(isPrefab).slice(0, 4).map(id => {
-      const candidates = getSources(id, game).slice(0, 3)
+      const candidates = getSources(id, game).slice(0, 3).map(({ target, ...facts }) => facts)
       const possible = []
       for (const r of getSources(id)) {
         if (r.action === 'pickup' || possible.some(p => p.prefab === r.prefab) || candidates.some(c => c.prefab === r.prefab)) continue
         possible.push({ prefab: r.prefab, action: r.action, source: r.source })
         if (possible.length >= 3) break
       }
-      return { item: id, missing: missing.find(d => d.item === id)?.missing, candidates, possible }
+      const observed = observations(game, id).slice(0, 4)
+      return { item: id, missing: missing.find(d => d.item === id)?.missing, candidates, possible,
+        ...(observed.length ? { observed } : {}) }
     })
     const rules = []
-    if (goal === 'torch' || /天黑|夜|黄昏|照明|光源|火把/.test(command) || game.phase === 'night') {
+    if (goal === 'torch' || /天黑|夜|第一晚|天亮|黄昏|照明|光源|火把/.test(command) || game.phase === 'night') {
       rules.push('clock', 'darkness', 'lighting')
     }
     if (/吃|食物|饥饿|饿了/.test(command) || game.hunger < 0.25) rules.push('hunger')
@@ -129,5 +135,5 @@ export function createKnowledge(data = {}, { mode = 'full', evidence } = {}) {
   return { build: data.manifest?.build, coverage: data.coverage, getEntity: id => byEntity.get(id),
     getRecipe, getSources, getToolsFor, getProducts: prefab => byPrefab.get(prefab) ?? [],
     getRecipesUsing: item => recipes.filter(r => Object.hasOwn(r.ingredients, item)), getMechanic, context,
-    observe: evidence?.observe, close: evidence?.close }
+    observations, canLearn: !!evidence?.sources, observe: evidence?.observe, close: evidence?.close }
 }

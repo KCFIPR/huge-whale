@@ -3,6 +3,7 @@ local Walk = require("dafeiyu_walk")
 local Scan = require("dafeiyu_scan")
 local ExploredMap = require("dafeiyu_map")
 local Watch = require("dafeiyu_watch")
+local Work = require("dafeiyu_work")
 local radius = 16
 local excluded = { "INLIMBO", "FX", "NOCLICK", "player" }
 local capabilities = { "gather", "pickup", "pick", "chop", "mine", "dig", "approach",
@@ -157,7 +158,14 @@ local function targets(state)
     return result
 end
 
+local function warning(code)
+    if code == "fire" then return "角色正在受到火焰伤害，已停止，请立即手动远离火源！" end
+    return "当前环境有危险，已停止，请手动操作。"
+end
+
 local function threat(body, intentionalTarget)
+    local health = component(body, "health")
+    if health and health.takingfiredamage then return "fire" end
     local state = TheWorld.state
     if state.isnight and not state.isfullmoon and not body:IsInLight() then return "dark" end
     local x, y, z = body.Transform:GetWorldPosition()
@@ -182,7 +190,9 @@ function Actor.stop(state)
     local operation = state.op
     state.op = nil
     local body = state.body
-    if operation == nil or not body:IsValid() then return end
+    if operation == nil then return end
+    if operation.cleanup ~= nil then operation.cleanup() end
+    if not body:IsValid() then return end
     local locomotor = component(body, "locomotor")
     if operation.scan ~= nil then operation.scan:stop() end
     if locomotor == nil then return end
@@ -194,10 +204,10 @@ function Actor.stop(state)
     end
 end
 
-local function submit(state, verb, target, item, point, recipe, after)
+local function submit(state, verb, target, item, point, recipe, after, cleanup)
     local body = state.body
     local buffered = BufferedAction(body, target, verb, item, point, recipe)
-    local op = { buffered = buffered, target = target, untilTime = GetTime() + 12 }
+    local op = { buffered = buffered, target = target, untilTime = GetTime() + 12, cleanup = cleanup }
     state.op = op
     op.finish = function(ok, code)
         if state.op ~= op then return end
@@ -223,8 +233,7 @@ end
 
 local function workTool(body, verb, target)
     local held = component(body, "inventory"):GetEquippedItem(EQUIPSLOTS.HANDS)
-    local tool = held ~= nil and component(held, "tool") or nil
-    return tool ~= nil and tool:CanDoAction(verb) and target ~= nil and held or nil
+    return Work.supports(body, held, verb) and target ~= nil and held or nil
 end
 
 local function advance(state)
@@ -259,6 +268,11 @@ local watchMessages = {
     walk_limit = "已用完本次指令的移动预算。",
 }
 
+local function testable(state, entity, kind)
+    return state.trials and not state.trialSpent and Work.trialSource(entity, kind)
+        and ExploredMap.visible(state.body, entity:GetPosition()) == true
+end
+
 local function watchedTravel(state, step)
     local now, origin = GetTime(), state.body:GetPosition()
     local conditions = {}
@@ -269,7 +283,8 @@ local function watchedTravel(state, step)
         filter = function(entity)
             if not inScope(state, entity) then return false end
             local kind = describe(entity)
-            return kind == "pick" or kind == "pickup"
+            return kind == "pick" or kind == "pickup" or (state.useTools and Work.material(entity, kind) ~= nil)
+                or testable(state, entity, kind)
         end
     end
     local watcher, watchError = Watch.start(state.body, conditions, filter)
@@ -329,6 +344,7 @@ local function updateTravel(state, op, now)
     travel.lastPosition = position
     travel.travelled = travel.travelled + distance
     state.walk.remaining = math.max(0, state.walk.remaining - distance)
+    if state.walk.adaptive then state.walk.spent = state.walk.spent + distance end
     if distance > .05 then
         travel.lastProgressAt = now
         ExploredMap.noteTravel(state, position)
@@ -433,7 +449,19 @@ local function perform(state, step)
     local inv = component(body, "inventory")
     local kind, item = step.kind, step.item
     local target = step.target ~= nil and Ents[tonumber(step.target) or -1] or nil
-    local currentKind = inScope(state, target) and describe(target) or nil
+    local currentKind, product
+    if inScope(state, target) then currentKind, product = describe(target) end
+    if kind == "wait" and state.journey and type(step.seconds) == "number" and step.seconds >= 1 and step.seconds <= 30 then
+        local now = GetTime()
+        if plan.waitUntil == nil then
+            plan.waitUntil, plan.waitPhase, plan.waitLight = now + step.seconds, TheWorld.state.phase, body:IsInLight()
+        end
+        if now >= plan.waitUntil or plan.waitPhase ~= TheWorld.state.phase or plan.waitLight ~= body:IsInLight() then
+            plan.waitUntil = nil
+            return completion(state, "done", "observed", "等待结束或环境已变化，重新检查。")
+        end
+        return
+    end
     if kind == "walk" or kind == "walk_to" then return watchedTravel(state, step) end
     if kind == "scan" then
         if not inScope(state, target) then return completion(state, "failed", "target_missing", "扫描目标已离开附近范围。") end
@@ -485,7 +513,11 @@ local function perform(state, step)
         verb = verbs[kind]
         if workVerbs[verb] ~= nil then
             tool = workTool(body, verb, target)
-            if tool == nil then return completion(state, "failed", "missing_tool", "需先装备适合这个动作的工具。") end
+            if tool == nil then return completion(state, "failed", plan.job and "tool_broken" or "missing_tool", "需先装备适合这个动作的工具。") end
+            return Work.hit(state, step, target, tool, verb, targets, submit, advance, completion)
+        else
+            item, initial = product, count(body, product)
+            gatherPrefab, gatherAction = target.prefab, kind
         end
     elseif kind == "craft" or kind == "place" then
         recipe = recipes[item] == kind and GetValidRecipe(item) or nil
@@ -563,11 +595,15 @@ local function perform(state, step)
         return completion(state, "failed", "unsupported", "当前版本不支持这个动作。")
     end
     local targetHealth = kind == "attack" and component(target, "health").currenthealth or nil
+    local gatherId = gatherAction and tostring(target.GUID) or nil
     submit(state, verb, target, tool, point, recipe, function(ok, code)
         if not ok then return completion(state, "failed", code, "原版游戏动作没有完成。") end
         local after = item ~= nil and count(body, item) or nil
-        if (gathering or kind == "craft") and after <= initial then
+        if (gathering or kind == "craft" or kind == "pickup" or kind == "pick") and after <= initial then
             return completion(state, "failed", "no_inventory_change", "动作回执未显示背包新增目标物品。")
+        end
+        if kind == "equip" and inv:GetEquippedItem(tool.components.equippable.equipslot) ~= tool then
+            return completion(state, "failed", "equip_failed", "装备栏没有出现指定工具。")
         end
         if (kind == "give" or kind == "cook" or kind == "fuel" or kind == "eat") and after >= initial then
             return completion(state, "failed", "no_inventory_change", "动作回执未显示指定物品被使用。")
@@ -577,8 +613,18 @@ local function perform(state, step)
             return completion(state, "failed", "no_hit", "攻击没有造成可验证的效果。")
         end
         local effect = { kind = kind, item = item, target = step.target, before = initial, after = after, verified = true }
-        if gathering then effect.prefab, effect.action = gatherPrefab, gatherAction end
+        if kind == "place" and point ~= nil then
+            effect.tileX, effect.tileZ = TheWorld.Map:GetTileXYAtPoint(point:Get())
+        end
+        if gatherAction ~= nil then
+            effect.prefab, effect.action, effect.sourceId = gatherPrefab, gatherAction, gatherId
+            local acquired = owned(body, item)
+            local edible = acquired and component(acquired, "edible")
+            local eater = component(body, "eater")
+            effect.food = edible and eater and eater:CanEat(acquired) and (edible.hungervalue or 0) > 0 or nil
+        end
         if state.objective ~= nil and kind == "craft" then
+            if item ~= state.objective.item then state.madeTools[item] = true end
             effect.sampledAt = GetTime()
             effect.day, effect.phase = TheWorld.state.cycles + 1, TheWorld.state.phase
         end
@@ -590,16 +636,107 @@ local function perform(state, step)
     end)
 end
 
+local toolRecipes = { chop = "axe", mine = "pickaxe" }
+
+local function activeRecipe(state, step)
+    local product = state.objective.item
+    if step.dependencies == nil then return product end
+    if not state.craftTools or not state.useTools or type(step.dependencies) ~= "table"
+        or #step.dependencies < 1 or #step.dependencies > 2 or step.kind == "walk_to" then return nil end
+    local used = { [product] = true }
+    for _, link in ipairs(step.dependencies) do
+        if type(link) ~= "table" or type(link.tool) ~= "string" or used[link.tool]
+            or toolRecipes[link.action] ~= link.tool or state.madeTools[link.tool]
+            or type(link.targets) ~= "table" or #link.targets < 1 or #link.targets > 3 then return nil end
+        used[link.tool] = true
+        product = link.tool
+    end
+    return product
+end
+
+local function recipeCost(builder, recipe, item)
+    for _, ingredient in ipairs(recipe.ingredients or {}) do
+        if ingredient.type == item then return ingredientCost(builder, ingredient) end
+    end
+    return 0
+end
+
+-- Recheck the entire justification before spending resources, including every work swing.
+-- Only source IDs actually offered in this observation are valid. Ignore predicted JS yields.
+local function liveRecipe(state, step, builder)
+    local parent = GetValidRecipe(state.objective.item)
+    if parent == nil or not builder:KnowsRecipe(parent) then return nil end
+    if step.dependencies == nil then return parent end
+    local inv = component(state.body, "inventory")
+    local seen, reserved = {}, {}
+    for _, link in ipairs(step.dependencies) do
+        local child = GetValidRecipe(link.tool)
+        if child == nil or not builder:KnowsRecipe(child) or builder:HasIngredients(parent) then return nil end
+        local existing = false
+        inv:ForEachItem(function(item)
+            if item.prefab == link.tool or Work.supports(state.body, item, verbs[link.action]) then existing = true end
+        end)
+        if existing then return nil end
+        local needed = recipeCost(builder, parent, link.material)
+        if needed == 0 then return nil end
+        local _, have = inv:Has(link.material, needed, true)
+        local cost = recipeCost(builder, child, link.material)
+        if have >= needed or have < cost then return nil end
+        for item, kept in pairs(reserved) do
+            local spent = recipeCost(builder, child, item)
+            if spent > 0 and not inv:Has(item, kept + spent, true) then return nil end
+        end
+        reserved[link.material] = cost
+        -- A direct pickup or harvest may have appeared while dsh was planning.
+        if step.kind == "craft" then
+            for _, entry in ipairs(targets(state)) do
+                if entry.item == link.material and (entry.kind == "pickup" or entry.kind == "pick")
+                    and gatherSpace(inv, entry) then return nil end
+            end
+        end
+        local supply = 0
+        for _, id in ipairs(link.targets) do
+            if type(id) ~= "string" or seen[id] or not state.workSources[id] then return nil end
+            seen[id] = true
+            local entity = Ents[tonumber(id) or -1]
+            if not inScope(state, entity) or describe(entity) ~= link.action
+                or ExploredMap.visible(state.body, entity:GetPosition()) == false then return nil end
+            local material, amount = Work.material(entity, link.action)
+            if material == nil or material ~= link.material then return nil end
+            supply = supply + amount
+        end
+        if have - cost + supply < needed then return nil end
+        parent = child
+    end
+    return parent
+end
+
 local function authorizedStep(state, step)
     if type(step) ~= "table" then return false end
-    if step.kind == "craft" then return step.item == state.objective.item end
+    if step.trial ~= nil then
+        local id = step.workTarget or step.target
+        if step.trial ~= true or not state.trials or state.trialSpent or step.dependencies ~= nil
+            or (step.kind ~= "equip" and step.kind ~= "chop" and step.kind ~= "mine")
+            or not state.trialSources[id] or (state.trialTarget and state.trialTarget ~= id) then return false end
+    end
+    local product = activeRecipe(state, step)
+    if product == nil then return false end
+    if step.kind == "craft" then return step.item == product end
     if step.kind == "walk_to" then
         return state.walk.frontiers and type(step.target) == "string" and type(step.maxSeconds) == "number"
             and step.maxSeconds >= 2 and step.maxSeconds <= 16
     end
+    if state.useTools and (step.kind == "equip" or step.kind == "chop" or step.kind == "mine") then
+        local equip = step.kind == "equip"
+        local target = equip and step.workTarget or step.target
+        if type(target) ~= "string" or not target:match("^%d+$") then return false end
+        if equip and (step.slot ~= "hands" or type(step.item) ~= "string" or step.target ~= nil) then return false end
+        if not equip and (step.finish ~= true or step.workTarget ~= nil) then return false end
+        return step.material == "twigs" or step.material == "flint"
+    end
     if step.kind ~= "gather" or step.bestEffort or type(step.item) ~= "string" or type(step.count) ~= "number"
         or step.count < 1 or step.count > 40 or step.count ~= math.floor(step.count) then return false end
-    local recipe = GetValidRecipe(state.objective.item)
+    local recipe = GetValidRecipe(product)
     for _, ingredient in ipairs(recipe ~= nil and recipe.ingredients or {}) do
         if ingredient.type == step.item then return true end
     end
@@ -607,25 +744,51 @@ local function authorizedStep(state, step)
 end
 
 local function freshStep(state, plan, now)
-    if type(plan.sampledAt) ~= "number" or type(plan.maxAge) ~= "number" or plan.maxAge <= 0
+    if not plan.started and (type(plan.sampledAt) ~= "number" or type(plan.maxAge) ~= "number" or plan.maxAge <= 0
         or math.abs(plan.sampledAt - state.sampledAt) > .001 or now - plan.sampledAt > math.min(10, plan.maxAge)
-        or plan.sampledAt - now > .001 then return false end
+        or plan.sampledAt - now > .001) then return false end
     local step = plan.steps[1]
     local body = state.body
     if state.objective.kind == "inventory_at_least" and count(body, state.objective.item) >= state.objective.count then
         return false
     end
-    local recipe, builder = GetValidRecipe(state.objective.item), component(body, "builder")
-    if recipe == nil or builder == nil or not builder:KnowsRecipe(recipe) then return false end
+    local builder = component(body, "builder")
+    local recipe = builder ~= nil and liveRecipe(state, step, builder) or nil
+    if recipe == nil then return false end
     local materials = builder:HasIngredients(recipe)
     if step.kind == "craft" then return materials and craftSpace(component(body, "inventory"), builder, recipe) end
     if materials then return false end
     if step.kind == "walk_to" then return true end
+    local work = step.kind == "equip" or step.kind == "chop" or step.kind == "mine"
+    if work then
+        local entity = Ents[tonumber(step.workTarget or step.target) or -1]
+        if not state.useTools or not inScope(state, entity) or not inventorySpace(component(body, "inventory"))
+            or ExploredMap.visible(body, entity:GetPosition()) == false then return false end
+        local kind = describe(entity)
+        if step.trial then
+            local offered = state.trialSources[step.workTarget or step.target]
+            local clock = TheWorld.net and TheWorld.net.components.clock
+            local growth = component(entity, "growable")
+            if not offered or not Work.trialSource(entity, kind) or entity.prefab ~= offered.prefab
+                or ExploredMap.visible(body, entity:GetPosition()) ~= true
+                or offered.stage ~= (growth and growth.stage) or offered.kind ~= kind
+                or not TheWorld.state.isday or clock == nil or clock:GetTimeUntilPhase("night") < 60
+                or not (kind == "chop" and step.material == "twigs" or kind == "mine" and step.material == "flint") then return false end
+            if not plan.started then
+                for _, entry in ipairs(targets(state)) do
+                    if entry.item == step.material and (entry.kind == "pickup" or entry.kind == "pick") then return false end
+                end
+            end
+        elseif Work.material(entity, kind) ~= step.material then return false end
+        if step.kind == "equip" then
+            if not Work.supports(body, owned(body, step.item), verbs[kind]) then return false end
+        elseif step.kind ~= kind or workTool(body, verbs[kind], entity) == nil then return false end
+    end
     for _, ingredient in ipairs(recipe.ingredients) do
-        if ingredient.type == step.item then
+        if ingredient.type == (work and step.material or step.item) then
             local needed = ingredientCost(builder, ingredient)
-            local _, have = component(body, "inventory"):Has(step.item, needed, true)
-            return have < needed and step.count <= count(body, step.item) + needed - have
+            local _, have = component(body, "inventory"):Has(ingredient.type, needed, true)
+            return have < needed and (work or step.count <= count(body, step.item) + needed - have)
         end
     end
     return false
@@ -653,34 +816,45 @@ end
 
 function Actor.update(state)
     local autonomous = state.objective ~= nil
-    if state.stopPending ~= nil or (state.plan == nil and not autonomous) then return end
+    if state.stopPending ~= nil or (state.plan == nil and not autonomous and not state.journey) then return end
     local body, now = state.body, GetTime()
     local controller = component(body, "playercontroller")
     if controller == nil or controller.directwalking or controller.dragwalking then
-        if autonomous then return haltAutonomous(state, "manual_input", "已由玩家打断。", "cancelled") end
+        if autonomous or state.journey then return haltAutonomous(state, "manual_input", "已由玩家打断。", "cancelled") end
         return completion(state, "interrupted", "manual_input", "检测到玩家移动，已停止执行。")
     end
     if body:GetDistanceSqToPoint(state.origin:Get()) > reach(state) ^ 2 + 1 then
-        if autonomous then return haltAutonomous(state, "out_of_scope", "角色已离开本条指令的范围。", "cancelled") end
+        if autonomous or state.journey then return haltAutonomous(state, "out_of_scope", "角色已离开本条指令的范围。", "cancelled") end
         return completion(state, "interrupted", "out_of_scope", "角色已离开本条指令的范围。")
     end
     if autonomous then
         if TheWorld.state.isnight or TheWorld.state.cycles ~= state.startedDay then
             return haltAutonomous(state, "night", "已入夜，自主任务已停止。", "expired")
         end
-        if threat(body) ~= nil then
-            return haltAutonomous(state, "threat", "当前环境有危险，已停止，请手动操作。", "cancelled")
+        local hazard = threat(body)
+        if hazard ~= nil then
+            return haltAutonomous(state, hazard, warning(hazard), "cancelled")
         end
         if GetStaticTime() >= state.untilStaticTime then
             return haltAutonomous(state, "wall_budget", "自主任务已到总时限。", "expired")
         end
         if state.plan == nil then return end
     end
+    if state.journey then
+        if GetStaticTime() >= state.untilStaticTime then
+            return haltAutonomous(state, "wall_budget", "长程任务已到总时限。", "expired")
+        end
+        if state.plan == nil then
+            local danger = threat(body)
+            if danger then return state.onStop(danger, warning(danger), "cancelled") end
+            return
+        end
+    end
     if applyExplorationDeadline(state) then return end
     local step = state.plan.steps[state.plan.step]
     local intentional = (step.kind == "attack" or step.kind == "retreat") and Ents[tonumber(step.target) or -1] or nil
     local danger = not autonomous and threat(body, intentional) or nil
-    if danger ~= nil then return completion(state, "interrupted", danger, "当前环境有危险，已停止，请手动操作。") end
+    if danger ~= nil then return completion(state, "interrupted", danger, warning(danger)) end
     if now >= state.plan.untilTime then return completion(state, "expired", "plan_timeout", "这一段动作已到时限。") end
     local op = state.op
     if op ~= nil then
@@ -700,21 +874,77 @@ function Actor.update(state)
         end
         return
     end
+    if Work.settle(state, now, targets, advance) then return end
     if body:GetBufferedAction() ~= nil or controller:IsBusy() then return end
-    if autonomous and not state.plan.started then
+    -- The native work event fires before the state graph accepts the next swing.
+    if body.sg ~= nil and (body.sg:HasStateTag("prechop") or body.sg:HasStateTag("premine")
+        or body.sg:HasStateTag("predig") or body.sg:HasStateTag("prespin")) then return end
+    if autonomous and (not state.plan.started or state.plan.job ~= nil or step.dependencies ~= nil) then
         if not freshStep(state, state.plan, now) then
             return completion(state, "failed", "stale_observation", "游戏快照或动作前提已变化，正在重新核对。")
+        end
+        if step.trial then
+            state.trialTarget = step.workTarget or step.target
+            if step.kind ~= "equip" then state.trialSpent = true end
         end
         state.plan.started = true
     end
     perform(state, state.plan.steps[state.plan.step])
 end
 
+-- Only the host extends an autonomous exploration. No model step can grant
+-- distance. Keep the original origin, deadline and all safety checks.
+local function explorationBudget(state, body)
+    local walk = state.walk
+    if not (walk and walk.adaptive and (state.objective or state.journey)) then return end
+    local seen = ExploredMap.count(body)
+    local gain = seen and walk.previousSeen and math.max(0, seen - walk.previousSeen) or 0
+    walk.previousSeen = seen
+    walk.recent = walk.recent or {}
+    if walk.spent > (walk.lastSample or 0) then
+        table.insert(walk.recent, gain)
+        if #walk.recent > 3 then table.remove(walk.recent, 1) end
+    end
+    walk.lastSample = walk.spent
+    local progress = 0
+    for _, n in ipairs(walk.recent) do progress = progress + n end
+    local nearEdge = walk.reach < 192 and body:GetDistanceSqToPoint(state.origin:Get()) >= (walk.reach - 20)^2
+    local addition, reason = 0, "within_budget"
+    if walk.remaining < 32 or nearEdge then
+        local clock = TheWorld.net and TheWorld.net.components.clock
+        local builder = component(body, "builder")
+        local recipe = state.objective and GetValidRecipe(state.objective.item)
+        if walk.allocated >= 384 then reason = "cap"
+        elseif state.stopPending or threat(body) ~= nil then reason = "interrupted"
+        elseif state.objective and (not builder or not recipe or builder:HasIngredients(recipe)
+            or (state.objective.kind == "inventory_at_least" and count(body, state.objective.item) >= state.objective.count)) then
+            reason = "no_need"
+        elseif not clock or TheWorld.state.isnight or clock:GetTimeUntilPhase("night") < 60
+            or state.untilStaticTime - GetStaticTime() < 20 then reason = "deadline"
+        elseif (percent(body, "health") or 0) < .35 or (percent(body, "hunger") or 0) < .20
+            or (percent(body, "sanity") or 0) < .15 then reason = "vitals"
+        elseif progress < 8 then reason = "low_gain"
+        else
+            addition = math.min(96, 384 - walk.allocated)
+            walk.allocated = walk.allocated + addition
+            walk.remaining = walk.remaining + addition
+            walk.reach = math.min(192, walk.reach + 64)
+            walk.recent = {}
+            reason = nearEdge and "extend_radius" or "extend_distance"
+        end
+    end
+    return { allocated = walk.allocated, spent = walk.spent, remaining = math.floor(walk.remaining),
+        radius = walk.reach, maximum = 384, added = addition, recentGain = progress, reason = reason }
+end
+
 function Actor.observe(state)
     local body = state.body
     local inv = component(body, "inventory")
-    local supplies, detail = {}, {}
+    local supplies, detail, tools = {}, {}, {}
     inv:ForEachItem(function(item)
+        if component(item, "tool") ~= nil and tools[item.prefab] == nil then
+            tools[item.prefab] = Work.capabilities(body, item, workVerbs)
+        end
         supplies[item.prefab] = (supplies[item.prefab] or 0) + stackSize(item)
         local uses = component(item, "finiteuses") or component(item, "fueled") or component(item, "armor")
         local perish = component(item, "perishable")
@@ -724,7 +954,12 @@ function Actor.observe(state)
         end
     end)
     local list, counts, resourceCounts, gatherRoom = {}, {}, {}, {}
+    state.workSources = {}
+    state.trialSources = {}
+    local budget = explorationBudget(state, body)
     local nearby = targets(state)
+    -- Sample the same entities before applying the action menu's per-kind and total limits.
+    local explored = ExploredMap.capture(state, nearby, radius, reach(state))
     local full = inv:IsFull()
     if state.objective ~= nil then full = not inventorySpace(inv) end
     if state.lastSighting ~= nil then
@@ -741,7 +976,7 @@ function Actor.observe(state)
         if entry.kind == "pickup" or entry.kind == "pick" then
             resourceCounts[entry.item] = (resourceCounts[entry.item] or 0)
                 + (entry.kind == "pickup" and stackSize(entry.entity) or 1)
-            if state.objective ~= nil and full and not gatherRoom[entry.item] then
+            if (state.objective ~= nil or state.journey) and full and not gatherRoom[entry.item] then
                 gatherRoom[entry.item] = gatherSpace(inv, entry)
             end
         end
@@ -752,6 +987,9 @@ function Actor.observe(state)
             local candidate = { id = tostring(entity.GUID), kind = entry.kind, item = entry.item,
                 prefab = entity.prefab, distance = math.floor(math.sqrt(entry.distance) * 10) / 10,
                 relativeAngle = math.floor(angle + .5) }
+            if entry.tile then
+                candidate.tileX, candidate.tileZ, candidate.terrain = entry.tile.x, entry.tile.z, entry.tile.terrain
+            end
             if entry.kind == "give" then candidate.name = entity.name end
             if entry.kind == "pick" then
                 candidate.delivery = component(entity, "pickable").droppicked and "ground" or "inventory"
@@ -759,8 +997,26 @@ function Actor.observe(state)
                 local growth = component(entity, "growable")
                 candidate.stage = growth ~= nil and growth.stage or nil
                 candidate.workLeft = component(entity, "workable"):GetWorkLeft()
+                if state.useTools then candidate.workFor = Work.material(entity, entry.kind) end
+                if state.journey and entry.kind == "chop" and Work.trialSource(entity, entry.kind) and candidate.workFor == nil then
+                    candidate.workFor = "log"
+                end
+                if candidate.workFor ~= nil then state.workSources[candidate.id] = true end
+                if testable(state, entity, entry.kind) then
+                    candidate.testable = true
+                    state.trialSources[candidate.id] = candidate
+                end
             end
-            if entry.kind == "fuel" then candidate.cooks = component(entity, "cooker") ~= nil end
+            if entry.kind == "fuel" then
+                local fire = component(entity, "fueled")
+                candidate.cooks = component(entity, "cooker") ~= nil
+                candidate.fuelFraction = fire:GetPercent()
+                candidate.burning = fire.consuming == true
+                local rate = fire.rate * fire.rate_modifiers:Get()
+                if candidate.burning and rate > 0 then
+                    candidate.fuelSeconds = math.floor(fire.currentfuel / rate)
+                end
+            end
             if entry.kind == "open" then
                 local container = component(entity, "container")
                 candidate.opened = container:IsOpenedBy(body)
@@ -782,10 +1038,12 @@ function Actor.observe(state)
     for name, kind in pairs(recipes) do
         local recipe = GetValidRecipe(name)
         if recipe ~= nil and builder ~= nil then
+            local track = state.journey or state.objective ~= nil and (name == state.objective.item
+                or state.craftTools and (name == "axe" or name == "pickaxe"))
             local ingredients, availableIngredients = {}, {}
             for _, ingredient in ipairs(recipe.ingredients or {}) do
                 if ingredient.type ~= nil then
-                    if state.objective ~= nil and name == state.objective.item then
+                    if track then
                         local needed = ingredientCost(builder, ingredient)
                         ingredients[ingredient.type] = needed
                         local _, have = inv:Has(ingredient.type, needed, true)
@@ -797,7 +1055,7 @@ function Actor.observe(state)
             end
             known[name] = { kind = kind, known = builder:KnowsRecipe(recipe), materials = builder:HasIngredients(recipe),
                 ingredients = ingredients }
-            if state.objective ~= nil and name == state.objective.item then
+            if track then
                 known[name].available = availableIngredients
                 known[name].space = known[name].materials and craftSpace(inv, builder, recipe)
             end
@@ -805,13 +1063,18 @@ function Actor.observe(state)
     end
     local world = TheWorld.state
     local clock = TheWorld.net ~= nil and TheWorld.net.components.clock or nil
-    local explored = ExploredMap.capture(state)
     local halted = walkWasHalted(state)
     local available = {}
     if state.objective ~= nil then
         available = { "gather", "craft" }
+        if state.useTools then
+            table.insert(available, "equip")
+            table.insert(available, "chop")
+            table.insert(available, "mine")
+        end
     else
         for _, capability in ipairs(capabilities) do table.insert(available, capability) end
+        if state.journey then table.insert(available, "wait") end
         if Scan.available(body) and supplies.wx78_scanner_item ~= nil then table.insert(available, "scan") end
     end
     if state.walk ~= nil and halted == nil then
@@ -821,23 +1084,22 @@ function Actor.observe(state)
         end
     end
     local held = inv:GetEquippedItem(EQUIPSLOTS.HANDS)
-    local tool = held ~= nil and component(held, "tool") or nil
     local handActions = {}
     for action, name in pairs(workVerbs) do
-        handActions[string.upper(name)] = tool ~= nil and tool:CanDoAction(action) or false
+        handActions[string.upper(name)] = Work.supports(body, held, action)
     end
     state.sampledAt = GetTime()
     return { day = world.cycles + 1, phase = world.phase, secondsToNight = clock ~= nil and clock:GetTimeUntilPhase("night") or nil,
-        actor = body.prefab, handActions = handActions,
+        actor = body.prefab, season = world.season, handActions = handActions, tools = tools,
         sampledAt = state.sampledAt, inventory = supplies, items = detail, inventoryFull = full, equipment = gear(body),
-        gatherSpace = state.objective ~= nil and gatherRoom or nil,
+        gatherSpace = (state.objective ~= nil or state.journey) and gatherRoom or nil,
         targets = list, resourceCounts = resourceCounts, recipes = known, capabilities = available, health = percent(body, "health"),
         hunger = percent(body, "hunger"), sanity = percent(body, "sanity"),
         temperature = component(body, "temperature") ~= nil and component(body, "temperature"):GetCurrent() or nil,
         wetness = percent(body, "moisture"), inLight = body:IsInLight(), danger = threat(body), radius = reach(state),
         walkDirections = state.walk ~= nil and state.walk.choices or nil,
         walkRemaining = state.walk ~= nil and math.floor(state.walk.remaining) or nil, travelStopped = halted,
-        exploredMap = explored,
+        exploredMap = explored, explorationBudget = budget,
         nearbyWater = Walk.nearWater(body:GetPosition()) }
 end
 

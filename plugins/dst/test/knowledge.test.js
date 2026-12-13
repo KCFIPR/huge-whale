@@ -135,3 +135,28 @@ test('verified gather evidence survives reopening within build and actor, ignore
   assert.equal(await openEvidence(dir, archive.manifest), undefined)
   assert.equal(await readFile(path, 'utf8'), 'broken')
 })
+
+test('work evidence needs matched completed work and attributable drops, scoped to stage, actor and season', async t => {
+  const store = await openEvidence(await directory(t), archive.manifest)
+  const before = { ...game, season: 'autumn', targets: [{ ...tree, stage: 3 }] }
+  const step = { kind: 'chop', target: tree.id, material: 'twigs', trial: true }
+  const effect = { kind: 'chop', target: tree.id, prefab: tree.prefab, verified: true, finished: true,
+    workBefore: 15, workAfter: 0, nearbyDrops: { twigs: 3, log: 1 }, sourceDrops: { twigs: 2 }, allDropsSeen: true }
+  const result = { planId: 'first', outcome: 'done', effects: [effect], observation: before }
+  const learn = (fields, change) => store.observe(before, { ...result, ...fields, effects: [{ ...effect, ...change }] }, [step])
+  assert.equal(store.observe(before, result, [{ ...step, target: 'other' }]), undefined)
+  for (const fields of [{ outcome: 'failed' }, { observation: { ...before, season: 'winter' } },
+    { observation: { ...before, actor: 'wilson' } }]) assert.equal(learn(fields), undefined)
+  for (const change of [{ verified: false }, { finished: false }, { workAfter: 1 }, { prefab: 'another' },
+    { sourceDrops: undefined }, { sourceDrops: { twigs: 4 } }, { nearbyDrops: {} }]) assert.equal(learn({}, change), undefined)
+  const partial = learn({ planId: 'partial' }, { sourceDrops: { log: 1 }, allDropsSeen: false })
+  assert.equal(partial[0].item, 'log')
+  assert.deepEqual(store.sources(before, 'twigs'), [])
+  assert.equal(learn({})[0].quantity, 2)
+  assert.equal(learn({}), undefined)
+  assert.equal(store.lookup(game.actor, tree.prefab, 'chop', 'twigs', 3, 'autumn').confirmed, 1)
+  assert.equal(store.lookup(game.actor, tree.prefab, 'chop', 'twigs', 1, 'autumn'), undefined)
+  assert.deepEqual(store.sources({ ...before, season: 'winter' }, 'twigs'), [])
+  assert.deepEqual(store.sources({ ...before, actor: 'wilson' }, 'twigs'), [])
+  await store.close()
+})

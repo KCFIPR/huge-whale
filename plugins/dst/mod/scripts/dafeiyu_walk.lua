@@ -19,7 +19,8 @@ local function contains(command, terms)
     return false
 end
 
-function Walk.scope(command, heading)
+function Walk.scope(command, heading, journey)
+    if journey and contains(command, { "不要探索", "不探索", "不用探索", "别探索", "不要走", "别走", "不移动", "别移动", "原地", "只在附近", "仅在附近" }) then return nil end
     local hasHeading = type(heading) == "number" and heading == heading and math.abs(heading) <= 3600
     local permitted, choices = {}, {}
     if hasHeading then
@@ -30,7 +31,7 @@ function Walk.scope(command, heading)
             end
         end
     end
-    local frontiers = contains(command, mapTerms)
+    local frontiers = contains(command, mapTerms) or (journey and #choices == 0)
     if #choices == 0 and not frontiers then return nil end
     table.sort(choices)
     local untilPhase = contains(command, duskTerms) and "dusk" or (contains(command, nightTerms) and "night" or nil)

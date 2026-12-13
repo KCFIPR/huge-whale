@@ -13,6 +13,7 @@ const actions = {
 
 export const skillInstructions = `你为饥荒联机版房主生成可跨配方、角色和世界复用的制作技能。仅输出一个 JSON 对象。
 knowledge 只解释当前缺料、潜在来源与动作条件。possible 不代表已发现，authorized=false 不可执行。地面掉落或需要工具作业的来源不算 visible_deficit。不要把具体来源和工具写入技能。
+goal 是最终目标。若有 activeRecipe，解释器会在当前子配方上绑定变量，完成后回到上层。prerequisites 仅供理解，不在规则中写入依赖关系。
 字段 schemaVersion=1，name 为小写英文标识符，appliesTo 为 "known_craft_recipe"，rules 为最多 8 条规则的数组。
 parameters 必须原样写成 ["item","count"]。这是参数名列表，具体物品和数量由解释器在运行时提供。
 解释器按顺序使用第一个满足的规则，每次执行一条动作并等待游戏回执，然后从头求值。自行决定规则顺序和恢复路径。

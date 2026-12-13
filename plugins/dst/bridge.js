@@ -1,6 +1,8 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { compact, goalMet } from './decision.js'
+import { createJourney } from './journey.js'
+import { openJournal } from './journal.js'
 import { autonomousStart, autonomousTime, createAgent, validSample } from './agent.js'
 
 const bodyLimit = 64 * 1024
@@ -8,6 +10,7 @@ const candidateTime = 45_000
 const roundTime = 130_000
 const outcomes = new Set(['done', 'failed', 'interrupted', 'expired'])
 const finishText = {
+  context_limit: '本轮必要信息超过上下文预算，已停止。',
   timeout: '模型响应超时', request_failed: '模型调用失败', invalid_plan: '模型没有返回有效计划',
   model_unavailable: 'dsh 未选定可用模型', response_too_large: '模型回复超过长度限制',
 }
@@ -80,7 +83,8 @@ function inventoryChanges(before, after) {
   })
 }
 
-export async function startBridge({ port, token, timeoutMs = 90_000, decide, generateSkill, skills, knowledge, record, memory, log = () => {} }) {
+export async function startBridge({ port, token, timeoutMs = 90_000, decide, generateSkill, proposeSource, skills, knowledge, atlas, record, memory, journalDir, log = () => {} }) {
+  const journal = await openJournal(journalDir, log)
   const expected = Buffer.from(token)
   const bridgeId = randomUUID()
   const tasks = new Map()
@@ -92,7 +96,7 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
   let writes = Promise.resolve()
 
   function report(task, type, fields = {}) {
-    const event = { version: 2, sessionId: task.sessionId, commandId: task.id, type, at: Date.now(), ...fields }
+    const event = { version: 2, sessionId: task.sessionId, worldId: task.worldId, commandId: task.id, type, at: Date.now(), ...fields }
     writes = writes.then(() => record?.(event)).catch(error => log('record', error))
   }
 
@@ -103,6 +107,8 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
   function finish(task, status, message, extra = {}) {
     if (task.finished) return
     task.finished = true
+    if (extra.code === 'threat' || extra.code === 'fire') task.survey?.hazard(task.observation)
+    void atlas?.flush()
     task.status = status
     task.message = message
     task.plan = undefined
@@ -119,6 +125,13 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
       if (histories.size > 32) histories.delete(histories.keys().next().value)
     }
     const agent = task.agent
+    if (task.journey) {
+      const resumable = status === 'paused' || ['bridge_connection', 'shutdown', 'manual_input', 'threat', 'dark', 'fire'].includes(extra.code)
+      journal.save(task, resumable)
+      task.resumable = resumable
+      extra = { ...extra, journey: task.journey.snapshot(), check: task.check, resumable }
+      task.journey = undefined
+    }
     if (agent) {
       const evidence = agent.evidence()
       if (status === 'expired' && evidence.deficits.length && !message.includes('缺少')) {
@@ -161,13 +174,29 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
     task.plan = plan
     task.deadline = plan.availableUntil
     report(task, 'plan', { requestId: plan.requestId, actionId: plan.id, goal: task.goal, check: task.check,
-      steps, reason: message, ...(task.agent ? { ...plan.diagnostics, observation: task.observation } : {}) })
+      steps, reason: message, ...(task.agent || task.journey ? { ...plan.diagnostics, observation: task.observation } : {}),
+      ...(task.journey && { journey: task.journey.snapshot() }) })
+    journal.save(task)
   }
 
   function launch() {
     const task = active
     if (closed || !task || task.finished || !task.pending) return
     const agent = task.agent
+    const journey = task.journey
+    if (journey) {
+      const local = journey.next()
+      if (local?.status) return finish(task, local.status, local.message, { code: local.code })
+      if (local?.step) {
+        if (!invalidAction([local.step], task.observation)) {
+          task.pending = false
+          return ready(task, [local.step], local.message, { requestId: local.requestId, diagnostics: local.diagnostics })
+        }
+        const reason = '最新快照已不支持 ' + local.step.kind + '，已取消后续步骤。'
+        if (!journey.retry(reason, 'invalid_action')) return finish(task, 'blocked', reason, { code: 'repair_limit' })
+        return launch()
+      }
+    }
     const next = agent?.next(task.observation)
     if (next && !next.generate) {
       task.pending = false
@@ -194,10 +223,12 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
       chat: task.chat, previous: task.previous, goal: task.goal, check: task.check, initialInventory: task.initial.inventory,
       result: task.result && { outcome: task.result.outcome, code: task.result.code,
         detail: task.result.detail, effects: task.result.effects, event: task.result.event, steps: task.lastSteps },
+      ...(journey && { journey: journey.context() }),
       ...(correction ? { correction } : {}),
     }
-    const purpose = agent ? agent.beginRequest() : correction ? 'plan_repair' : undefined
+    const purpose = agent ? agent.beginRequest(next.hypothesis) : correction ? 'plan_repair' : undefined
     if (!agent) report(task, 'request', { requestId, input, phase: task.status, purpose })
+    journal.save(task)
     const job = { task, controller }
     flight = job
     job.finished = (async () => {
@@ -217,7 +248,8 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
           }
           let raw
           try {
-            if (generateSkill) raw = await generateSkill(input, signal, trace)
+            const generate = next.hypothesis ? proposeSource : generateSkill
+            if (generate) raw = await generate(input, signal, trace)
             else trace.failure = 'model_unavailable'
           } catch (error) {
             trace.failure = timeout.aborted ? 'timeout' : 'request_failed'
@@ -226,21 +258,31 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
           if (closed || task.finished || active !== task) return
           job.collect()
           const failure = timeout.aborted ? 'timeout' : trace.failure
-          const validated = agent.acceptDefinition(raw, failure)
+          const validated = next.hypothesis ? agent.acceptHypothesis(raw, failure) : agent.acceptDefinition(raw, failure)
           report(task, 'decision', { requestId, elapsedMs: Date.now() - startedAt, purpose,
-            ...trace, onCall: undefined, raw: trace.raw ?? raw, validation: validated.error ?? 'accepted', definition: validated.definition })
-          if (['model_unavailable', 'request_failed', 'timeout'].includes(failure)) {
+            ...trace, onCall: undefined, raw: trace.raw ?? raw, validation: validated.error ?? 'accepted',
+            definition: validated.definition, candidate: validated.candidate })
+          if (!next.hypothesis && ['model_unavailable', 'request_failed', 'timeout'].includes(failure)) {
             return finish(task, 'failed', finishText[failure], { code: failure })
           }
           task.followsModelWait = true
           task.pending = true
           return
         }
-        const decision = await decide(input, signal, trace)
+        // Raw survey IDs are evidence, never additional action targets.
+        let prompt = input
+        if (input.game?.exploredMap?.survey) {
+          const { survey, ...exploredMap } = input.game.exploredMap
+          prompt = { ...input, game: { ...input.game, exploredMap } }
+        }
+        const decision = await decide(prompt, signal, trace)
         if (closed || task.finished || active !== task) return
         const failure = timeout.aborted ? 'timeout' : trace.failure ?? (decision ? undefined : 'invalid_plan')
         report(task, 'decision', { requestId, elapsedMs: Date.now() - startedAt, purpose, ...trace, failure, decision })
-        if (failure === 'invalid_plan' && task.mode !== 'chat' && !task.planRepaired) {
+        if (journey && ['invalid_plan', 'timeout', 'request_failed', 'response_too_large'].includes(failure)) {
+          if (journey.retry((finishText[failure] ?? failure) + ' ' + (trace.validation ?? ''), trace.validation ?? failure)) return
+        }
+        if (!journey && failure === 'invalid_plan' && task.mode !== 'chat' && !task.planRepaired) {
           task.planRepaired = true
           task.planCorrection = { field: trace.validation ?? 'response' }
           task.pending = true
@@ -252,6 +294,9 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
           const validation = failure === 'invalid_plan' ? trace.validation : undefined
           return finish(task, 'failed', validation ? `${message}（${validation}）` : message, { code: failure, validation })
         }
+        if (!journey && (decision.skill || decision.recallOnly || decision.steps?.some(s => ['wait', 'skill'].includes(s.kind)))) {
+          return finish(task, 'blocked', '当前入口不支持长程任务，请更新游戏端后使用发消息。')
+        }
         if (task.bestEffort && task.result?.code === 'available_gathered'
           && goalMet(task.check, task.initial, task.observation, task.verifiedEffects)) {
           return finish(task, 'done', decision.status === 'done' ? decision.message : task.result.detail)
@@ -259,7 +304,12 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
         if (decision.status === 'done') {
           const check = task.check ?? decision.check
           const verified = check ? goalMet(check, task.initial, task.observation, task.verifiedEffects) : task.result && task.hasEvidence
+          if (!verified && journey?.retry('原始目标尚未核验，请继续或说明阻塞原因。', 'check')) return
           if (!verified) return finish(task, 'blocked', '现有游戏状态无法证实目标已达成。')
+        }
+        if (journey && decision.status === 'blocked' && task.result && !task.askedAlternative) {
+          task.askedAlternative = true
+          if (journey.retry('请检查尚未尝试的替代方案，确实不可行时说明原因。', 'alternative')) return
         }
         if (decision.status !== 'plan') {
           publicReply(task, requestId, decision.channelReply)
@@ -269,8 +319,19 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
         if (task.observation.travelStopped === 'dusk' || task.observation.travelStopped === 'night') {
           return finish(task, 'blocked', task.result?.detail || '已到这条指令的停止时间。')
         }
-        if (task.noProgress >= 2) return finish(task, 'blocked', task.result.detail || '重复执行未取得进展。')
-        const invalid = invalidAction(decision.steps, task.observation)
+        if (!journey && task.noProgress >= 2) return finish(task, 'blocked', task.result.detail || '重复执行未取得进展。')
+        const invalid = invalidAction(decision.steps.filter(s => s.kind !== 'skill'), task.observation)
+        if (journey) {
+          const issue = invalid ? '动作不可用：' + invalid.kind + ' ' + (invalid.target ?? '') + '。请检查 capabilities 和目标列表。'
+            : journey.propose(decision, requestId)
+          if (issue) {
+            if (journey.retry(issue, invalid ? 'invalid_action' : 'strategy')) return
+            return finish(task, 'blocked', issue, { code: 'repair_limit', invalid })
+          }
+          publicReply(task, requestId, decision.channelReply)
+          task.pending = true
+          return
+        }
         if (invalid) return finish(task, 'blocked', '模型选择的动作或目标在这份游戏快照中不可用。', { invalid })
         publicReply(task, requestId, decision.channelReply)
         if (!task.goal) {
@@ -285,13 +346,15 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
         // A preliminary approach does not satisfy the requested scan.
         const scanStep = decision.steps.find(step => step.kind === 'scan')
         if (scanStep && task.check?.kind !== 'scanned') task.check = { kind: 'scanned', target: scanStep.target }
+        const work = decision.steps.find(step => step.finish)
+        if (work && !task.check) task.check = { kind: 'work_finished', action: work.kind, target: work.target }
         ready(task, decision.steps, decision.message, { requestId })
       } catch (error) {
         if (closed || task.finished || active !== task) return
         const failure = timeout.aborted ? 'timeout' : 'request_failed'
         if (!timeout.aborted) log('model', error)
         report(task, 'decision', { requestId, elapsedMs: Date.now() - startedAt, ...trace, failure })
-        finish(task, 'failed', finishText[failure])
+        if (!journey?.retry(finishText[failure], failure)) finish(task, 'failed', finishText[failure])
       } finally {
         if (flight === job) flight = undefined
         launch()
@@ -301,7 +364,9 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
 
   function sweep() {
     const now = Date.now()
-    if (active?.agent && now - active.agent.startedAt >= autonomousTime) {
+    if (active?.journey && active.journey.elapsed() >= 30 * 60_000) {
+      finish(active, 'expired', '长程任务已到总时限。', { code: 'wall_budget' })
+    } else if (active?.agent && now - active.agent.startedAt >= autonomousTime) {
       finish(active, 'expired', '自主任务已到总时限。', { code: 'wall_budget' })
     } else if (active?.deadline && now >= active.deadline) {
       finish(active, 'expired', '动作计划已超时，请重新发起指令。', { code: 'plan_timeout' })
@@ -313,13 +378,16 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
       task.status = 'acting'
       task.deadline = Date.now() + roundTime
       task.agent?.countDispatch()
+      task.journey?.countDispatch()
+      journal.save(task)
       report(task, 'dispatch', { actionId: task.plan.id, requestId: task.plan.requestId, reason: task.plan.reason,
         status: 'acting', source: task.plan.diagnostics?.source, skill: task.plan.diagnostics?.skill })
     }
     const plan = deliver && task.status === 'acting' && task.plan
       ? { id: task.plan.id, steps: task.plan.steps, reason: task.plan.reason,
         sampledAt: task.plan.sampledAt, maxAge: task.plan.maxAge } : undefined
-    return { version: 2, bridgeId, commandId: task.id, status: task.status, message: task.message, say: task.say, plan }
+    return { version: 2, bridgeId, commandId: task.id, status: task.status, message: task.message, say: task.say, plan,
+      resumable: task.resumable }
   }
 
   function track(task) {
@@ -344,20 +412,40 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
         autonomous = autonomousStart(value.objective, value.scope)
         if (!autonomous || !validSample(value.observation)) return [400, { error: 'invalid_objective' }]
       }
+      if (value.resumeOf && active) return [409, { error: 'busy' }]
+      if (value.journey === true && (!Array.isArray(value.observation.capabilities) || !validSample(value.observation))) {
+        return [400, { error: 'invalid_snapshot' }]
+      }
       if (active) finish(active, 'cancelled', '房主发起了新指令。')
       task = { id: value.commandId, sessionId: value.sessionId, command, mode: value.mode, status: 'queued',
         initial: value.observation, observation: value.observation, character: value.character,
         chat: parseChat(value.chat), previous: [...(histories.get(value.sessionId) ?? [])],
         pending: true, noProgress: 0, receipts: new Set(), speech: new Map(), verifiedEffects: new Set() }
+      task.worldId = validId(value.worldId) ? value.worldId : undefined
+      task.survey = atlas?.bind(task.worldId)
+      let survey
       if (autonomous) {
         task.check = autonomous.check
         task.goal = autonomous.goal
-        task.agent = createAgent({ ...autonomous, id: task.id, initial: task.initial, skills, knowledge })
+        survey = task.survey?.observe(task.initial)
+        task.agent = createAgent({ ...autonomous, id: task.id, initial: task.initial, skills, knowledge, survey: task.survey })
       }
       task.privateContext = task.chat.some(message => message.channel === 'whisper')
+      if (value.journey === true && ['execute', 'auto'].includes(task.mode)) {
+        const restored = value.resumeOf && journal.take(value.resumeOf, task)
+        if (value.resumeOf && !restored) return [409, { error: 'no_checkpoint' }]
+        if (restored && object(value.confirmed)) {
+          for (const [key, confirmed] of Object.entries(value.confirmed)) {
+            if (confirmed === true && /^(food|(?:place|materials):[a-z0-9_]{1,60})$/.test(key)) task.verifiedEffects.add(key)
+          }
+        }
+        task.journey = createJourney(task, { skills, knowledge, restored, emit: (type, fields) => report(task, type, fields) })
+      }
+      if (!autonomous) survey = task.survey?.observe(task.initial)
       track(task)
       active = task
-      report(task, 'started', { command, mode: task.mode, character: task.character,
+      report(task, 'started', { command, mode: task.mode, character: task.character, survey,
+        ...(task.journey && { journey: task.journey.snapshot(), resumeOf: value.resumeOf, observation: task.observation }),
         ...(autonomous ? { ...autonomous, observation: task.initial, skillStoreReadable: skills?.readable } : {}) })
       remember({ type: 'started', runId: task.id, at: Date.now() })
       launch()
@@ -373,9 +461,9 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
     }
     if (value.type === 'status') return [200, responseFor(task, true)]
     if (value.type === 'cancel') {
-      const code = task.agent ? compact(value.code, 48) : undefined
+      const code = task.agent || task.journey ? compact(value.code, 48) : undefined
       task.agent?.stopAt(value.sampledAt)
-      finish(task, code === 'night' || code === 'wall_budget' ? 'expired' : 'cancelled',
+      finish(task, task.journey && code === 'pause' ? 'paused' : code === 'night' || code === 'wall_budget' ? 'expired' : 'cancelled',
         compact(value.reason, 140) || '玩家取消了动作。', { code })
       return [200, responseFor(task)]
     }
@@ -392,6 +480,8 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
     const result = parseResult(value)
     if (!result) return [400, { error: 'invalid_result' }]
     if (task.receipts.has(result.planId)) return [200, responseFor(task)]
+    if (task.journey && (!Array.isArray(result.observation.capabilities) || !validSample(result.observation)
+      || result.observation.sampledAt < task.observation.sampledAt)) return [409, { error: 'stale_observation' }]
     if (task.finished || task.status !== 'acting' || task.plan?.id !== result.planId) return [409, { error: 'stale_result' }]
     if (task.agent && (!validSample(result.observation) || result.observation.sampledAt < task.observation.sampledAt)) {
       return [409, { error: 'stale_observation' }]
@@ -404,24 +494,35 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
     task.hasEvidence ||= producedEffect
     for (const effect of result.effects) {
       if (effect?.verified !== true) continue
+      if (effect.finished === true && effect.workBefore > 0 && effect.workAfter === 0
+        && ['chop', 'mine', 'dig'].includes(effect.kind)
+        && plan.steps.some(step => step.kind === effect.kind && step.target === effect.target)) {
+        task.verifiedEffects.add('work:' + effect.kind + ':' + effect.target)
+      }
       if (effect.kind === 'scan' && typeof effect.target === 'string') task.verifiedEffects.add('scan:' + effect.target)
       if (effect.kind === 'place' && typeof effect.item === 'string') task.verifiedEffects.add('place:' + effect.item)
     }
     task.noProgress = producedEffect || !sameState(task.observation, result.observation) ? 0 : task.noProgress + 1
     const changes = inventoryChanges(task.observation, result.observation)
+    const survey = task.survey?.observe(result.observation, result)
+    const learning = knowledge?.observe?.(task.observation, result, plan.steps)
+    if (learning) result.learning = learning
     const progress = task.agent?.accept(result.observation,
       { ...result, fromSampledAt: plan.sampledAt, followsModelWait: plan.followsModelWait }, plan.steps[0], plan.rule)
     task.followsModelWait = false
-    knowledge?.observe?.(task.observation, result)
+    const previousObservation = task.observation
     task.observation = result.observation
+    const journeyProgress = task.journey?.accept(result.observation, result, plan.steps, changes, previousObservation)
     task.chat = result.chat
     task.privateContext ||= result.chat.some(message => message.channel === 'whisper')
     task.result = result
     task.lastSteps = plan.steps
     task.plan = undefined
     task.deadline = undefined
-    report(task, 'result', { actionId: result.planId, changes, ...result,
+    report(task, 'result', { actionId: result.planId, changes, survey, ...result,
+      ...(journeyProgress && { journey: task.journey.snapshot(), progress: journeyProgress }),
       ...(progress ? { progress, skill: task.agent.skillInfo(), source: 'Lua' } : {}) })
+    journal.save(task)
     remember({ type: 'decision', runId: task.id, at: Date.now(), actionId: result.planId,
       action: plan.steps.map(step => [step.kind, step.item, step.target].filter(Boolean).join(' ')).join(' → '),
       reason: plan.reason, result: result.detail || result.outcome })
@@ -480,13 +581,15 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
     async close() {
       closed = true
       clearInterval(timer)
-      if (active) finish(active, 'cancelled', '饥荒插件已停用。')
+      if (active) finish(active, 'cancelled', '饥荒插件已停用。', { code: 'shutdown' })
       const stopped = new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
       server.closeAllConnections()
       await stopped
       await flight?.finished
       await writes
       await knowledge?.close?.()
+      await atlas?.close()
+      await journal.close()
     },
   }
 }

@@ -9,7 +9,7 @@ local captions = {
     ready = "准备执行", reviewing = "正在核对结果", done = "任务完成", cancelled = "已取消",
     failed = "请求失败", blocked = "任务受阻", clarify = "需要确认", reply = "已回复",
     ignore = "本次略过", offline = "dsh 已断开", pairing = "配对令牌无效",
-    unconfigured = "请配置本机桥接", expired = "任务已到时限",
+    unconfigured = "请配置本机桥接", expired = "任务已到时限", paused = "已暂停",
 }
 
 local function label(parent, value, size, x, y)
@@ -69,7 +69,23 @@ local DecisionHud = Class(Widget, function(self, send)
     pickerBackground:SetSize(390, 132)
     pickerBackground:SetTint(.055, .07, .085, 1)
     label(picker, "自主准备", 21, -130, 43):SetColour(.98, .85, .62, 1)
-    label(picker, "选一件物品，入夜即停", 17, 0, 9)
+    label(picker, "入夜即停", 16, -44, 43)
+    local useTools, craftTools, trials = true, true, false
+    local tools, crafting, trialButton
+    trialButton = button(picker, "试验：关", 61, 43, function()
+        trials = not trials
+        trialButton:SetText(trials and "试验：开" or "试验：关")
+    end)
+    tools = button(picker, "砍树采矿：开", -91, 9, function()
+        useTools = not useTools
+        tools:SetText(useTools and "砍树采矿：开" or "砍树采矿：关")
+        if useTools then crafting:Show(); trialButton:Show()
+        else crafting:Hide(); trialButton:Hide() end
+    end)
+    crafting = button(picker, "缺工具时制作：开", 83, 9, function()
+        craftTools = not craftTools
+        crafting:SetText(craftTools and "缺工具时制作：开" or "缺工具时制作：关")
+    end)
     local explore = false
     local exploration
     exploration = button(picker, "探索：关", 0, -25, function()
@@ -78,7 +94,7 @@ local DecisionHud = Class(Widget, function(self, send)
     end)
     local function prepare(item)
         picker:Hide()
-        send("autonomous", item, explore)
+        send("autonomous", item, explore, useTools, useTools and craftTools, useTools and trials)
     end
     button(picker, "准备火把", -122, -25, function() prepare("torch") end)
     button(picker, "准备斧头", 122, -25, function() prepare("axe") end)

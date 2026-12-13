@@ -3,6 +3,7 @@ local Actor = G.require("dafeiyu_actor")
 local namespace = "dafeiyu_dst"
 local autonomousItems = { torch = "火把", axe = "斧头" }
 local runtime
+local paused
 local serial = 0
 local refreshHud
 local speak
@@ -105,13 +106,28 @@ local function request(state, kind, fields, callback)
         if callback ~= nil then callback(data, code) end
     end
     timer = world:DoStaticTaskInTime(7, function() finish(nil, 0) end)
+    local body = G.json.encode(fields)
+    local map = fields.observation and fields.observation.exploredMap
+    if #body > 65536 and map and map.survey then
+        -- Keep the actions and receipts usable on dense maps. Missing records are not negative evidence.
+        map.survey = { complete = false, reason = "payload_limit", count = map.survey.count, radius = map.survey.radius }
+        body = G.json.encode(fields)
+        if #body > 65536 then
+            for _, target in G.ipairs(fields.observation.targets) do
+                target.tileX, target.tileZ, target.terrain = nil, nil, nil
+            end
+            for _, tile in G.ipairs(map.tiles) do tile.terrain = nil end
+            body = G.json.encode(fields)
+        end
+    end
     G.TheSim:QueryServer("http://127.0.0.1:" .. port .. "/command", function(text, ok, code)
         finish(ok and code == 200 and decode(text) or nil, code)
-    end, "POST", G.json.encode(fields))
+    end, "POST", body)
 end
 
 local function release(state, status, message)
     if runtime ~= state then return end
+    if state.journey then state.remainingTime = G.math.max(0, state.untilStaticTime - G.GetStaticTime()) end
     runtime = nil
     state.plan = nil
     Actor.stop(state)
@@ -122,6 +138,8 @@ end
 
 local function cancel(state, message, code, status)
     if runtime ~= state then return end
+    if state.journey and (code == "pause" or code == "manual_input" or code == "bridge_connection"
+        or code == "dark" or code == "threat" or code == "fire") then paused = state end
     release(state, status or "cancelled", message)
     request(state, "cancel", { reason = message, code = code,
         sampledAt = state.objective ~= nil and G.GetTime() or nil })
@@ -175,6 +193,9 @@ exchange = function(state, kind, fields, retries)
             end
             local message = "dsh 任务连接已失效。"
             if code == 403 then message = "请核对游戏和 dsh 的配对令牌。" end
+            if code == 409 and kind == "start" and state.resumeOf then
+                return release(state, "blocked", "无法恢复原任务，请在同一世界和角色下重试。")
+            end
             if code == 400 and kind == "start" and state.mode == "autonomous" then
                 message = "dsh 未接受自主任务，请检查目标并同时更新两端插件。"
             end
@@ -201,6 +222,7 @@ exchange = function(state, kind, fields, retries)
             notifyTask(state, true, data.status, data.message)
             schedule(state)
         else
+            if data.resumable and state.journey then paused = state end
             release(state, data.status, data.message)
         end
     end)
@@ -221,10 +243,12 @@ local function addChat(state, entry)
     end
 end
 
-local function command(player, mode, value, history, heading, explore)
+local function command(player, mode, value, history, heading, explore, useTools, craftTools, trials)
     if not surfaceServer() or not isHost(player) then return end
-    if mode == "cancel" then
-        if runtime ~= nil and runtime.body == player then cancel(runtime, "玩家取消了指令。", "player_cancel") end
+    if mode == "cancel" or mode == "manual" then
+        if runtime ~= nil and runtime.body == player then
+            cancel(runtime, "玩家取消了指令。", mode == "manual" and "manual_input" or "player_cancel")
+        end
         return
     end
     if not ready then return notify(player, false, "unconfigured", "请配置本机桥接。") end
@@ -235,6 +259,19 @@ local function command(player, mode, value, history, heading, explore)
     end
     value = truncate(value, 1000):match("^%s*(.-)%s*$")
     if value == "" then return end
+    local resume
+    if mode == "auto" and (value == "暂停任务" or value == "暂停") then
+        if runtime ~= nil and runtime.body == player and runtime.journey then
+            return cancel(runtime, "已暂停，发送「继续任务」恢复。", "pause", "paused")
+        end
+        return notify(player, runtime ~= nil, "blocked", "当前没有可暂停的长程任务。")
+    end
+    if mode == "auto" and (value == "继续任务" or value == "恢复任务") then
+        if runtime ~= nil or paused == nil or paused.body ~= player or paused.world ~= G.TheWorld then
+            return notify(player, runtime ~= nil, "blocked", "没有可恢复的任务，或已有任务正在运行。")
+        end
+        resume, value = paused, paused.command
+    end
     local objective, scope
     if mode == "autonomous" then
         local name = autonomousItems[value]
@@ -242,7 +279,9 @@ local function command(player, mode, value, history, heading, explore)
             return notify(player, false, "blocked", "请选择火把或斧头及探索范围。")
         end
         objective = { kind = "inventory_at_least", item = value, count = 1 }
-        scope = { explore = explore, untilPhase = "night", walkBudget = explore and 96 or 0,
+        scope = { explore = explore, adaptive = explore, useTools = useTools == true, craftTools = useTools == true and craftTools == true,
+            trials = useTools == true and trials == true,
+            untilPhase = "night", walkBudget = explore and 96 or 0,
             radius = explore and 64 or 16 }
         value = "入夜前准备一件" .. name .. (explore and "，允许探索附近。" or "，仅在起点附近备料。")
     end
@@ -251,20 +290,40 @@ local function command(player, mode, value, history, heading, explore)
         cancel(runtime, "玩家发起了新指令。", "new_command")
     end
     serial = serial + 1
-    local session = ((G.TheNet:GetSessionIdentifier() or "world"):gsub("[^%w.-]", "")):sub(1, 50)
+    local worldId = G.TheNet:GetSessionIdentifier()
+    local session = ((worldId or "world"):gsub("[^%w.-]", "")):sub(1, 50)
         .. "." .. player.GUID
     local state = { body = player, world = G.TheWorld, origin = player:GetPosition(), sessionId = session,
         mode = mode, id = session .. "." .. serial .. "." .. G.math.floor(G.GetStaticTime() * 1000),
         executed = {}, sent = {}, chat = {}, chatSeen = {}, delay = 1.4 }
     if objective ~= nil then
         state.objective = objective
+        state.useTools = scope.useTools
+        state.craftTools = scope.craftTools
+        state.trials = scope.trials
+        state.madeTools = {}
         state.walk = { frontiers = scope.explore, untilPhase = scope.untilPhase, remaining = scope.walkBudget,
+            adaptive = scope.adaptive, allocated = scope.walkBudget, spent = 0,
             reach = scope.radius, choices = {} }
         state.startedDay = state.world.state.cycles
         state.untilStaticTime = G.GetStaticTime() + 300
         state.onStop = function(code, message, status) cancel(state, message, code, status) end
     elseif mode ~= "chat" then
-        state.walk = Actor.walkScope(value, heading)
+        state.journey, state.command, state.useTools = true, value, true
+        state.untilStaticTime = G.GetStaticTime() + 1800
+        if resume then
+            state.origin, state.walk, state.resumeOf = resume.origin, resume.walk, resume.id
+            state.confirmed = resume.confirmed
+            state.mapStartSeen, state.mapTrail = resume.mapStartSeen, resume.mapTrail
+            state.untilStaticTime = G.GetStaticTime() + (resume.remainingTime or 0)
+            paused = nil
+        else
+            state.walk = Actor.walkScope(value, heading, true)
+            if state.walk and state.walk.frontiers then
+                state.walk.adaptive, state.walk.allocated, state.walk.spent = true, 96, 0
+            end
+        end
+        state.onStop = function(code, message, status) cancel(state, message, code, status) end
     end
     local recent = G.type(history) == "string" and #history <= 14000 and decode(history) or nil
     if recent ~= nil then
@@ -273,6 +332,16 @@ local function command(player, mode, value, history, heading, explore)
     runtime = state
     state.onResult = function(result)
         if runtime ~= state then return end
+        if state.journey then
+            state.confirmed = state.confirmed or {}
+            for _, effect in G.ipairs(result.effects or {}) do
+                if effect.verified then
+                    if effect.food then state.confirmed.food = true end
+                    if effect.kind == "place" then state.confirmed["place:" .. effect.item] = true end
+                    if effect.kind == "craft" then state.confirmed["materials:" .. effect.item] = true end
+                end
+            end
+        end
         result.observation, result.chat = Actor.observe(state), state.chat
         state.delay = 1.4
         local stop = state.stopPending
@@ -285,14 +354,15 @@ local function command(player, mode, value, history, heading, explore)
             or player.components.health == nil or player.components.health:IsDead() then
             return cancel(state, "角色已离开或死亡。", "player_unavailable")
         end
-        if state.objective ~= nil and (not surfaceServer() or not isHost(player)) then
+        if (state.objective ~= nil or state.journey) and (not surfaceServer() or not isHost(player)) then
             return cancel(state, "房主授权已失效。", "unauthorized")
         end
         Actor.update(state)
     end)
     notifyTask(state, true, "queued", "")
-    exchange(state, "start", { command = value, mode = mode, character = character(player),
-        observation = Actor.observe(state), chat = state.chat, objective = objective, scope = scope })
+    exchange(state, "start", { command = value, mode = mode, worldId = worldId, character = character(player),
+        observation = Actor.observe(state), chat = state.chat, objective = objective, scope = scope,
+        journey = state.journey, resumeOf = state.resumeOf, confirmed = state.confirmed })
 end
 
 AddModRPCHandler(namespace, "command", command)
@@ -327,7 +397,7 @@ local function manual(player)
         cancel(runtime, "已由玩家打断。", "manual_input")
     elseif player == G.ThePlayer and pendingClient then
         pendingClient = false
-        SendModRPCToServer(GetModRPC(namespace, "command"), "cancel", "", "")
+        SendModRPCToServer(GetModRPC(namespace, "command"), "manual", "", "")
     end
 end
 
@@ -342,16 +412,16 @@ end)
 if not G.TheNet:IsDedicated() then
     local Hud = G.require("widgets/dafeiyu_decision_hud")
     local recent, chatSerial = {}, 0
-    local function send(mode, value, explore)
+    local function send(mode, value, explore, useTools, craftTools, trials)
         local player = G.ThePlayer
         if player == nil then return end
         if not (G.TheNet:GetIsServerAdmin() or surfaceServer()) then return end
         local text = G.json.encode(recent)
         local heading = G.TheCamera ~= nil and G.TheCamera:GetHeadingTarget() or nil
-        if surfaceServer() then command(player, mode, value or "", text, heading, explore)
+        if surfaceServer() then command(player, mode, value or "", text, heading, explore, useTools, craftTools, trials)
         else
             if mode == "execute" or mode == "auto" or mode == "autonomous" then pendingClient = true end
-            SendModRPCToServer(GetModRPC(namespace, "command"), mode, value or "", text, heading, explore)
+            SendModRPCToServer(GetModRPC(namespace, "command"), mode, value or "", text, heading, explore, useTools, craftTools, trials)
         end
     end
     speak = function(text)

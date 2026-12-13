@@ -1,22 +1,28 @@
+import { dstTasks } from './dst-tasks.js'
+import { journeyRows } from './journey.js'
+import { explorationPanel, framesFor, terrainColors } from './exploration.js'
+
 const get = id => document.getElementById(id)
 const updates = get('follow')
 const selected = new URLSearchParams(location.search)
 const clock = new Intl.DateTimeFormat('zh-CN', { timeStyle: 'medium' })
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 const statusNames = { done: '完成', blocked: '受阻', failed: '失败', cancelled: '已取消',
-  interrupted: '中断', expired: '超时', clarify: '待澄清', reply: '已回复', ignore: '略过' }
+  interrupted: '中断', expired: '超时', clarify: '待澄清', reply: '已回复', ignore: '略过',
+  pending: '进行中', paused: '已暂停', unknown: '无回执' }
 const itemNames = { torch: '火把', cutgrass: '草', twigs: '树枝', flint: '燧石', axe: '斧头', pickaxe: '鹤嘴锄',
   shovel: '铲子', log: '木头', rocks: '石头', berries: '浆果', carrot: '胡萝卜', campfire: '营火', firepit: '火坑' }
 const actionNames = { gather: '采集', pickup: '拾取', pick: '采摘', chop: '砍伐', mine: '采矿',
   dig: '挖掘', craft: '制作', place: '建造', equip: '装备', unequip: '卸下', eat: '进食', fuel: '添柴', approach: '走近',
   give: '交付', open: '打开', take: '取出', store: '存入', cook: '烹饪', attack: '攻击', retreat: '撤离', scan: '扫描',
-  walk: '移动', walk_to: '移动到地图目标' }
+  walk: '移动', walk_to: '移动到地图目标', wait: '等待观察' }
 const directionNames = { left: '向左', right: '向右', up: '向屏幕上方', down: '向屏幕下方', survey: '查看附近' }
 const watchNames = { entity_seen: '发现实体', new_tiles: '揭示新地块', water: '到达水边', dusk: '黄昏',
   night: '入夜', walk_limit: '移动预算耗尽' }
 const state = {
   game: selected.get('game') === 'sts2' ? 'sts2' : 'dst',
   history: selected.get('session') ?? undefined,
+  tasks: true,
   event: undefined, sample: undefined, generation: 0, etag: undefined, controller: undefined,
 }
 
@@ -75,7 +81,7 @@ function mapSnapshot(map, focus) {
   for (const tile of map.tiles) {
     if (!Number.isInteger(tile.x) || !Number.isInteger(tile.z)) continue
     const kind = ['ground', 'grass', 'forest', 'dirt', 'blocked', 'water', 'road'].includes(tile.kind) ? tile.kind : 'ground'
-    context.fillStyle = colors[kind]
+    context.fillStyle = Object.hasOwn(terrainColors, tile.kind) ? terrainColors[tile.kind] : colors[kind]
     context.fillRect(pixel(tile.x, map.radius), pixel(tile.z, map.radius), unit, unit)
   }
   if (Array.isArray(map.trail) && map.trail.length > 1) {
@@ -139,6 +145,11 @@ function renderDetail() {
     const game = row.input?.game ?? row.observation
       ?? view.events.find(item => row.requestId && item.detail.type === 'request' && item.detail.requestId === row.requestId)?.detail.input?.game
     mapSnapshot(game?.exploredMap, row.steps?.find(step => step.kind === 'walk_to')?.target)
+    block('长期目标与策略', row.journey ?? row.input?.journey, true)
+    block('上下文估算与裁剪', row.context)
+    block('模型上报用量', row.usage)
+    block('有效观测', row.survey)
+    block('移动预算', game?.explorationBudget)
     const hit = row.event
     if (hit) {
       const sighting = hit.prefab ? itemNames[hit.prefab] ?? hit.prefab : null
@@ -155,7 +166,9 @@ function renderDetail() {
         ?? (action.target ? `目标 ${action.target}` : directionNames[action.direction] ?? '')
       const progress = action.before != null && action.after != null ? ` · ${action.before} → ${action.after}` : ''
       const distance = Number.isFinite(action.distance) ? ` · ${action.distance.toFixed(1)} 单位` : ''
-      return `${name} ${item}${progress}${distance}`
+      const work = action.hits ? ` · ${action.hits} 次 · 剩余工作量 ${action.workBefore} → ${action.workAfter}` : ''
+      const drops = Object.entries(action.nearbyDrops ?? {}).map(([id, count]) => `${itemNames[id] ?? id} ×${count}`)
+      return `${name} ${item}${progress}${distance}${work}` + (drops.length ? '\n附近新增掉落　' + drops.join('、') : '')
     }).join('\n') : undefined
     block('动作结果', actionText, true)
     block('物品变化', row.changes?.length ? row.changes.map(change =>
@@ -164,11 +177,29 @@ function renderDetail() {
     const skillValidation = row.purpose === 'skill_generation' || row.purpose === 'skill_repair'
     block('技能生成与校验', skillValidation && row.validation
       ? { purpose: row.purpose, validation: row.validation, definition: row.definition } : undefined)
-    block('计划格式校验', !skillValidation && row.validation
+    const hypothesis = row.purpose === 'source_hypothesis'
+    block('来源选择', hypothesis && row.validation
+      ? { validation: row.validation, candidate: row.candidate === 0 ? '放弃' : row.candidate } : undefined)
+    block('计划格式校验', !skillValidation && !hypothesis && row.validation
       ? { field: row.validation, statement: row.purpose === 'plan_repair' ? '修正回复' : undefined } : undefined)
+    if (row.acquisition) {
+      const { root, active, chain, unavailable } = row.acquisition
+      const name = id => itemNames[id] ?? id
+      const lines = [`目标：${name(root)}　当前配方：${name(active)}`]
+      for (const link of chain) {
+        lines.push(`为取得${name(link.material)}，先制${name(link.tool)}。预计取得 ${link.expected}，工具消耗 ${link.cost}，净增 ${link.expected - link.cost}。`)
+      }
+      for (const skipped of unavailable ?? []) lines.push(skipped.message)
+      block('获取链', lines.join('\n'), true)
+      block('获取链依据', row.acquisition)
+    }
     block('材料缺口', row.deficits)
+    block('工具作业依据', row.work)
     block('玩法知识', row.knowledge ?? row.input?.knowledge)
+    block('来源试验', row.trial)
+    block('学习结果', row.learning)
     if (row.materialMismatch) block('配方条件', { materials: row.materials, inventoryMismatch: row.materialMismatch })
+    if (row.replacedFrontier) block('采集后重新选路', row.replacedFrontier + ' → ' + row.steps?.[0]?.target, true)
     block('探索依据', row.exploration)
     block('本批进展', row.progress)
     block('自主任务汇总', row.evidence, true)
@@ -185,6 +216,70 @@ function renderDetail() {
     block('工具查询', row.tool_results)
   }
   block('原始事件', row)
+}
+
+function selectEvent(id, tasks) {
+  state.event = id
+  state.tasks = tasks
+  updates.checked = false
+  state.history = state.sample.session
+  render()
+  document.querySelector('#events [aria-current]')?.scrollIntoView({ block: 'nearest' })
+  if (matchMedia('(max-width: 720px)').matches) get('detail-title').scrollIntoView({ block: 'start' })
+  else window.scrollTo(0, 0)
+}
+
+function renderTask(task) {
+  const root = get('detail')
+  root.replaceChildren()
+  get('detail-title').textContent = task.title
+  const journey = journeyRows(state.sample.events, task.id)
+  get('detail-meta').textContent = [statusNames[task.status] ?? task.status, task.mode, task.trial,
+    task.build && '版本 ' + task.build, journey?.segments > 1 && '共 ' + journey.segments + ' 段',
+    '模型请求 ' + (journey?.requests ?? task.requests) + (journey?.requestLimit ? ' / ' + journey.requestLimit : '') + ' 次',
+    journey?.batchLimit && '累计动作 ' + journey.batches + ' / ' + journey.batchLimit + ' 批',
+    Number.isFinite(task.seconds) && task.seconds.toFixed(1) + ' 游戏秒',
+    Number.isFinite(task.tiles) && '揭示 ' + task.tiles + ' 格'].filter(Boolean).join(' · ')
+  if (task.message) root.append(element('p', task.message, 'note'))
+  function section(title, rows, empty, path = false) {
+    const group = element('div', null, 'task-section')
+    group.append(element('h3', title + ' · ' + rows.length))
+    if (!rows.length) group.append(element('p', empty, 'empty'))
+    const entries = element('div', null, !path && empty ? 'facts' : undefined)
+    for (const [i, row] of rows.entries()) {
+      const button = element('button', null, 'fact')
+      button.type = 'button'
+      button.title = '查看对应事件'
+      if (path) button.append(element('span', String(i + 1), 'step-index'))
+      const label = element('span', row.title, 'fact-label')
+      if (row.text) label.append(element('span', row.text, 'fact-text'))
+      button.append(label)
+      if (row.status) button.append(element('span', statusNames[row.status] ?? row.status, 'fact-status'))
+      if (row.warning || (row.status && row.status !== 'done' && row.status !== 'pending')) button.classList.add('warning')
+      button.append(element('span', '›', 'go'))
+      button.addEventListener('click', () => selectEvent(row.event, false))
+      entries.append(button)
+    }
+    group.append(entries)
+    root.append(group)
+  }
+  if (journey) {
+    section('长期目标验收', journey.criteria, '尚未确定验收条件。')
+    section('策略演变', journey.strategies, '等待首轮策略。', true)
+    section('工作记忆', journey.memory, '暂无写入或召回。')
+    section('上下文与 Token 用量', journey.usage, '本次未收到模型用量。')
+  }
+  if (task.issues.length) section('失败原因与分支记录', task.issues)
+  const frames = framesFor(state.sample.events, task.id)
+  if (frames.length && (frames[0].map.survey || frames.some(f => f.choice))) {
+    explorationPanel(root, frames, id => selectEvent(id, false))
+  }
+  section('知识命中与假设', task.hits, '这条指令没有记录知识依据。')
+  section('获取路径', task.path, '暂无动作批次。', true)
+  section('学习结果', task.learned, '本次没有记录新的来源证据。')
+  const all = element('button', '查看任务原始指令', 'jump')
+  all.addEventListener('click', () => selectEvent(task.command, false))
+  root.append(all)
 }
 
 function render() {
@@ -204,19 +299,34 @@ function render() {
     }))
   }
   if (!view?.sessions.length) sessions.append(element('p', '等待游戏写入记录', 'empty'))
-  get('summary').textContent = view?.events.length ? `${view.events.length} 条记录` : '当前没有可显示的事件'
+  const tasks = view?.tasks ?? []
+  const compact = state.tasks && tasks.length > 0
+  get('dst-views').hidden = !tasks.length
+  get('tasks').setAttribute('aria-pressed', String(compact))
+  get('records').setAttribute('aria-pressed', String(!compact))
+  get('timeline-title').textContent = compact ? '任务' : '时间线'
+  get('summary').textContent = compact ? tasks.length + ' 条指令'
+    : view?.events.length ? `${view.events.length} 条记录` : '当前没有可显示的事件'
   const list = get('events')
   list.replaceChildren()
+  if (compact) {
+    const command = view.events.find(e => e.id === state.event)?.commandId
+    const current = tasks.find(t => t.id === command) ?? tasks.at(-1)
+    for (const task of tasks.slice().reverse()) {
+      const row = element('li')
+      const stamp = [task.at && clock.format(task.at), statusNames[task.status] ?? task.status,
+        task.path.length + ' 批', task.learned.length + ' 条经验'].filter(Boolean).join(' · ')
+      row.append(entry({ ...task, stamp, excerpt: task.message }, current === task, () => selectEvent(task.last, true)))
+      list.append(row)
+    }
+    renderTask(current)
+    return
+  }
   for (const event of (view?.events ?? []).slice().reverse()) {
     const stamp = [event.at && clock.format(event.at), event.duration != null && `${(event.duration / 1000).toFixed(1)}s`]
       .filter(Boolean).join(' · ')
     const row = element('li')
-    row.append(entry({ ...event, stamp, excerpt: event.subtitle }, event.id === state.event, () => {
-      state.event = event.id
-      updates.checked = false
-      state.history = view.session
-      render()
-    }))
+    row.append(entry({ ...event, stamp, excerpt: event.subtitle }, event.id === state.event, () => selectEvent(event.id, false)))
     list.append(row)
   }
   renderDetail()
@@ -237,6 +347,7 @@ async function refresh() {
     if (!response.ok) throw new Error('日志读取失败')
     const sample = await response.json()
     if (generation !== state.generation) return
+    if (state.game === 'dst') sample.tasks = dstTasks(sample.events)
     state.sample = sample
     state.etag = response.headers.get('etag')
     if (!state.event || (updates.checked && state.event !== 'review')) state.event = sample.events.at(-1)?.id
@@ -268,6 +379,14 @@ for (const button of document.querySelectorAll('[data-game]')) {
     change()
   })
 }
+function switchView(tasks) {
+  state.tasks = tasks
+  render()
+  document.querySelector('#events [aria-current]')?.scrollIntoView({ block: 'nearest' })
+  window.scrollTo(0, 0)
+}
+get('tasks').addEventListener('click', () => switchView(true))
+get('records').addEventListener('click', () => switchView(false))
 get('review').addEventListener('click', () => {
   if (!state.sample?.review) return
   updates.checked = false

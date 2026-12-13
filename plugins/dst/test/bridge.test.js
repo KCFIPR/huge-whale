@@ -149,6 +149,29 @@ test('plans cannot forge a target absent from the snapshot', async t => {
   assert.equal(status.plan, undefined)
 })
 
+test('continuous work validates the exact action and target, separately from inventory gains', async t => {
+  const action = { kind: 'dig', target: '123', finish: true }
+  const check = { kind: 'work_finished', action: 'dig', target: '123' }
+  const plan = { ...gather, steps: [action], check }
+  assert.deepEqual(parseDecision(JSON.stringify(plan)).steps, [action])
+  assert.equal(parseDecision(JSON.stringify({ ...plan, steps: [{ ...action, finish: 1 }] })), null)
+  assert.equal(parseDecision(JSON.stringify({ ...plan, steps: [{ ...action, kind: 'pickup' }] })), null)
+  const verified = { kind: 'dig', target: '123', verified: true, finished: true, workBefore: 1, workAfter: 0 }
+  const { request } = await start(t, input => input.result ? done
+    : { ...plan, check: input.command === 'pickup' ? { kind: 'inventory_delta', item: 'log', count: 1 } : undefined })
+  for (const [index, [effect, expected]] of [
+    [verified, 'done'], [{ ...verified, target: '124' }, 'blocked'], [{ ...verified, finished: false }, 'blocked'],
+    [{ ...verified, workAfter: 1 }, 'blocked'], [{ ...verified, nearbyDrops: { log: 1 } }, 'blocked'],
+  ].entries()) {
+    const send = (method, fields) => request(method, fields, 'dig-' + index)
+    await send('start', { ...command, command: index === 4 ? 'pickup' : 'dig',
+      observation: { ...observation({}), targets: [{ id: '123', kind: 'dig' }] } })
+    const status = await until(() => send('status'), value => !!value.plan)
+    await send('result', receipt(status.plan, {}, [effect]))
+    assert.equal((await until(() => send('status'), value => ['done', 'blocked'].includes(value.status))).status, expected)
+  }
+})
+
 test('an already satisfied quantity can finish without taking over the character', async t => {
   const { request, events } = await start(t, () => ({
     ...done, check: { kind: 'inventory_at_least', item: 'torch', count: 1 },
