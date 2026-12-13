@@ -4,6 +4,8 @@ local Scan = require("dafeiyu_scan")
 local ExploredMap = require("dafeiyu_map")
 local Watch = require("dafeiyu_watch")
 local Work = require("dafeiyu_work")
+local Survival = require("dafeiyu_survival")
+Actor.attach, Actor.detach = Survival.attach, Survival.detach
 local radius = 16
 local excluded = { "INLIMBO", "FX", "NOCLICK", "player" }
 local capabilities = { "gather", "pickup", "pick", "chop", "mine", "dig", "approach",
@@ -167,7 +169,7 @@ local function threat(body, intentionalTarget)
     local health = component(body, "health")
     if health and health.takingfiredamage then return "fire" end
     local state = TheWorld.state
-    if state.isnight and not state.isfullmoon and not body:IsInLight() then return "dark" end
+    if state.isnight and not state.isfullmoon and not body:IsInLight() and not CanEntitySeeInDark(body) then return "dark" end
     local x, y, z = body.Transform:GetWorldPosition()
     for _, entity in ipairs(TheSim:FindEntities(x, y, z, 7, nil, excluded)) do
         local combat = component(entity, "combat")
@@ -179,6 +181,11 @@ local function completion(state, outcome, code, detail, event)
     local plan = state.plan
     state.plan = nil
     Actor.stop(state)
+    if plan and plan.localGuard then
+        state.rescue.settle = GetTime() + .4
+        if outcome ~= "done" then state.rescue.error = detail end
+        return
+    end
     if plan ~= nil then
         if event ~= nil and event.kind == "entity_seen" then state.lastSighting = event.target end
         state.onResult({ planId = plan.id, outcome = outcome, code = code, detail = detail,
@@ -222,12 +229,19 @@ end
 local function placement(state, recipe)
     local body = state.body
     local origin = body:GetPosition()
-    for i = 0, 7 do
-        local theta = i * math.pi / 4
-        local point = origin + Vector3(math.cos(theta) * 3, 0, math.sin(theta) * 3)
-        if point:DistSq(state.origin) <= reach(state) ^ 2 and TheWorld.Map:IsPassableAtPoint(point:Get())
-            and not TheWorld.Map:IsGroundTargetBlocked(point)
-            and TheWorld.Map:CanDeployRecipeAtPoint(point, recipe, 0, body) then return point end
+    -- The nearest ring is often entirely inside the spread radius of the
+    -- stump we just harvested. Search farther before declaring the site blocked.
+    local camp = recipe.name == "campfire"
+    local limit = camp and state.walk and state.walk.frontiers and state.canMove and math.min(9, state.walk.remaining) or 3
+    for distance = 3, math.max(3, limit), 3 do
+        for i = 0, 7 do
+            local theta = i * math.pi / 4
+            local point = origin + Vector3(math.cos(theta) * distance, 0, math.sin(theta) * distance)
+            if point:DistSq(state.origin) <= reach(state) ^ 2 and TheWorld.Map:IsPassableAtPoint(point:Get())
+                and not TheWorld.Map:IsGroundTargetBlocked(point)
+                and (not camp or Survival.clearSite(point))
+                and TheWorld.Map:CanDeployRecipeAtPoint(point, recipe, 0, body) then return point end
+        end
     end
 end
 
@@ -543,7 +557,15 @@ local function perform(state, step)
         if tool == nil or currentKind ~= (kind == "cook" and "fuel" or kind) then
             return completion(state, "failed", "missing_item_or_target", "指定物品或目标不可用。")
         end
-        if kind == "fuel" and component(tool, "fuel") ~= nil then verb = ACTIONS.ADDFUEL
+        if kind == "fuel" and component(tool, "fuel") ~= nil then
+            local f = component(target, "fueled")
+            if not f:CanAcceptFuelItem(tool) or f:GetPercent() >= .95 then
+                return completion(state, "failed", "fuel_rejected", "燃料不匹配或营火已满。")
+            end
+            if state.protect and (f:GetPercent() >= .7 or Survival.sample(state).hot) then
+                return completion(state, "failed", "fuel_unsafe", "营火燃料充足或体温过高，停止添柴。")
+            end
+            verb = ACTIONS.ADDFUEL
         elseif kind == "give" then verb = ACTIONS.GIVETOPLAYER
         elseif kind == "cook" and component(target, "cooker") ~= nil and not tool:HasTag("alive")
             and component(target, "cooker"):CanCook(tool, body) then verb = ACTIONS.COOK
@@ -594,6 +616,7 @@ local function perform(state, step)
     else
         return completion(state, "failed", "unsupported", "当前版本不支持这个动作。")
     end
+    local oldFuel = kind == "fuel" and target.components.fueled.currentfuel or nil
     local targetHealth = kind == "attack" and component(target, "health").currenthealth or nil
     local gatherId = gatherAction and tostring(target.GUID) or nil
     submit(state, verb, target, tool, point, recipe, function(ok, code)
@@ -613,6 +636,13 @@ local function perform(state, step)
             return completion(state, "failed", "no_hit", "攻击没有造成可验证的效果。")
         end
         local effect = { kind = kind, item = item, target = step.target, before = initial, after = after, verified = true }
+        if kind == "fuel" then
+            local f = target:IsValid() and target.components.fueled
+            if not f or f.currentfuel <= oldFuel then
+                return completion(state, "failed", "fuel_unconfirmed", "未确认燃料增加，请重新检查。")
+            end
+            effect.fuelBefore, effect.fuelAfter = oldFuel, f.currentfuel
+        end
         if kind == "place" and point ~= nil then
             effect.tileX, effect.tileZ = TheWorld.Map:GetTileXYAtPoint(point:Get())
         end
@@ -795,7 +825,7 @@ local function freshStep(state, plan, now)
 end
 
 local function haltAutonomous(state, code, message, status)
-    if state.plan == nil then return state.onStop(code, message, status) end
+    if state.plan == nil or state.rescue then return state.onStop(code, message, status) end
     state.stopPending = { code = code, message = message, status = status }
     if code == "night" then
         if state.op ~= nil and state.op.travel ~= nil then return stopExploration(state, code) end
@@ -813,6 +843,8 @@ function Actor.accept(state, plan)
         return haltAutonomous(state, "unauthorized_step", "收到超出自主任务授权的动作。", "cancelled")
     end
 end
+
+local guardAPI = { move = move, perform = perform, stop = Actor.stop, halt = haltAutonomous }
 
 function Actor.update(state)
     local autonomous = state.objective ~= nil
@@ -844,6 +876,7 @@ function Actor.update(state)
         if GetStaticTime() >= state.untilStaticTime then
             return haltAutonomous(state, "wall_budget", "长程任务已到总时限。", "expired")
         end
+        if state.hits and Survival.tick(state, now, guardAPI) then return end
         if state.plan == nil then
             local danger = threat(body)
             if danger then return state.onStop(danger, warning(danger), "cancelled") end
@@ -1008,14 +1041,8 @@ function Actor.observe(state)
                 end
             end
             if entry.kind == "fuel" then
-                local fire = component(entity, "fueled")
                 candidate.cooks = component(entity, "cooker") ~= nil
-                candidate.fuelFraction = fire:GetPercent()
-                candidate.burning = fire.consuming == true
-                local rate = fire.rate * fire.rate_modifiers:Get()
-                if candidate.burning and rate > 0 then
-                    candidate.fuelSeconds = math.floor(fire.currentfuel / rate)
-                end
+                Survival.fire(entity, candidate)
             end
             if entry.kind == "open" then
                 local container = component(entity, "container")
@@ -1097,6 +1124,7 @@ function Actor.observe(state)
         hunger = percent(body, "hunger"), sanity = percent(body, "sanity"),
         temperature = component(body, "temperature") ~= nil and component(body, "temperature"):GetCurrent() or nil,
         wetness = percent(body, "moisture"), inLight = body:IsInLight(), danger = threat(body), radius = reach(state),
+        survival = state.journey and Survival.sample(state, true) or nil,
         walkDirections = state.walk ~= nil and state.walk.choices or nil,
         walkRemaining = state.walk ~= nil and math.floor(state.walk.remaining) or nil, travelStopped = halted,
         exploredMap = explored, explorationBudget = budget,

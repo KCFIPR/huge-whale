@@ -2,6 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer } from 'node:http'
 import { compact, goalMet } from './decision.js'
 import { createJourney } from './journey.js'
+import { permitted, protectionFor, risks } from './survival.js'
 import { openJournal } from './journal.js'
 import { autonomousStart, autonomousTime, createAgent, validSample } from './agent.js'
 
@@ -17,7 +18,7 @@ const finishText = {
 const validId = value => typeof value === 'string' && /^[\w.-]{1,100}$/.test(value)
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const targetKinds = { cook: 'fuel', take: 'open', store: 'open', retreat: 'attack' }
-const eventKinds = new Set(['entity_seen', 'new_tiles', 'water', 'dusk', 'night', 'walk_limit'])
+const eventKinds = new Set(['entity_seen', 'new_tiles', 'water', 'dusk', 'night', 'walk_limit', 'rescue'])
 
 function invalidAction(steps, observation) {
   const targets = Array.isArray(observation.targets) ? observation.targets : []
@@ -126,7 +127,7 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
     }
     const agent = task.agent
     if (task.journey) {
-      const resumable = status === 'paused' || ['bridge_connection', 'shutdown', 'manual_input', 'threat', 'dark', 'fire'].includes(extra.code)
+      const resumable = status === 'paused' || risks.has(extra.code) || ['bridge_connection', 'shutdown', 'manual_input', 'unsafe'].includes(extra.code)
       journal.save(task, resumable)
       task.resumable = resumable
       extra = { ...extra, journey: task.journey.snapshot(), check: task.check, resumable }
@@ -188,7 +189,7 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
       const local = journey.next()
       if (local?.status) return finish(task, local.status, local.message, { code: local.code })
       if (local?.step) {
-        if (!invalidAction([local.step], task.observation)) {
+        if (permitted(local.step, task.protection) && !invalidAction([local.step], task.observation)) {
           task.pending = false
           return ready(task, [local.step], local.message, { requestId: local.requestId, diagnostics: local.diagnostics })
         }
@@ -276,7 +277,7 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
           prompt = { ...input, game: { ...input.game, exploredMap } }
         }
         const decision = await decide(prompt, signal, trace)
-        if (closed || task.finished || active !== task) return
+        if (closed || task.finished || active !== task || controller.signal.aborted) return
         const failure = timeout.aborted ? 'timeout' : trace.failure ?? (decision ? undefined : 'invalid_plan')
         report(task, 'decision', { requestId, elapsedMs: Date.now() - startedAt, purpose, ...trace, failure, decision })
         if (journey && ['invalid_plan', 'timeout', 'request_failed', 'response_too_large'].includes(failure)) {
@@ -350,7 +351,7 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
         if (work && !task.check) task.check = { kind: 'work_finished', action: work.kind, target: work.target }
         ready(task, decision.steps, decision.message, { requestId })
       } catch (error) {
-        if (closed || task.finished || active !== task) return
+        if (closed || task.finished || active !== task || controller.signal.aborted) return
         const failure = timeout.aborted ? 'timeout' : 'request_failed'
         if (!timeout.aborted) log('model', error)
         report(task, 'decision', { requestId, elapsedMs: Date.now() - startedAt, ...trace, failure })
@@ -387,7 +388,7 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
       ? { id: task.plan.id, steps: task.plan.steps, reason: task.plan.reason,
         sampledAt: task.plan.sampledAt, maxAge: task.plan.maxAge } : undefined
     return { version: 2, bridgeId, commandId: task.id, status: task.status, message: task.message, say: task.say, plan,
-      resumable: task.resumable }
+      resumable: task.resumable, protection: task.protection }
   }
 
   function track(task) {
@@ -439,6 +440,7 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
             if (confirmed === true && /^(food|(?:place|materials):[a-z0-9_]{1,60})$/.test(key)) task.verifiedEffects.add(key)
           }
         }
+        task.protection = protectionFor(command)
         task.journey = createJourney(task, { skills, knowledge, restored, emit: (type, fields) => report(task, type, fields) })
       }
       if (!autonomous) survey = task.survey?.observe(task.initial)
@@ -476,13 +478,57 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
       }
       return [200, responseFor(task)]
     }
+    if (value.type === 'guard') {
+      if (task !== active || !task.protection || !task.journey || !/^guard\.[1-9]\d?$/.test(value.planId)
+        || !risks.has(value.risk)) return [409, { error: 'invalid_guard' }]
+      if (task.status === 'guarding' && task.plan.id === value.planId) return [200, responseFor(task)]
+      if (task.status === 'guarding' || task.receipts.has(value.planId)
+        || (value.previous && value.previous !== task.plan?.id)) return [409, { error: 'stale_guard' }]
+      const replaced = task.plan?.id
+      if (flight?.task === task) {
+        const old = flight
+        flight = undefined
+        old.controller.abort()
+      }
+      task.pending = false
+      task.planCorrection = task.say = undefined
+      task.status = 'guarding'
+      task.deadline = Date.now() + 45000
+      task.plan = { id: value.planId, steps: [{ kind: 'rescue', item: value.risk }], reason: '本地紧急避险' }
+      task.journey.countDispatch()
+      const location = value.sample
+      if (['fire', 'threat'].includes(value.risk) && Number.isInteger(location?.x) && Number.isInteger(location.z)) {
+        task.survey?.hazard({ day: location.day ?? task.observation.day, exploredMap: location })
+      }
+      report(task, 'plan', { actionId: value.planId, steps: task.plan.steps, source: 'guard', replaced,
+        reason: task.plan.reason, risk: value.risk, sample: value.sample, journey: task.journey.snapshot() })
+      journal.save(task)
+      return [200, responseFor(task)]
+    }
     if (value.type !== 'result') return [400, { error: 'invalid_event' }]
     const result = parseResult(value)
     if (!result) return [400, { error: 'invalid_result' }]
     if (task.receipts.has(result.planId)) return [200, responseFor(task)]
     if (task.journey && (!Array.isArray(result.observation.capabilities) || !validSample(result.observation)
       || result.observation.sampledAt < task.observation.sampledAt)) return [409, { error: 'stale_observation' }]
-    if (task.finished || task.status !== 'acting' || task.plan?.id !== result.planId) return [409, { error: 'stale_result' }]
+    if (task.finished || !['acting', 'guarding'].includes(task.status) || task.plan?.id !== result.planId) return [409, { error: 'stale_result' }]
+    if (task.status === 'guarding') {
+      // The game's encoder serializes empty Lua arrays as {}.
+      if (object(result.event?.actions) && !Object.keys(result.event.actions).length) result.event.actions = []
+      if (result.event?.kind !== 'rescue' || result.event.risk !== task.plan.steps[0].item
+        || !Array.isArray(result.event.actions) || result.event.actions.length > 4
+        || result.event.actions.some(a => typeof a !== 'string' || a.length > 64)
+        || (result.outcome === 'done' ? result.event.success !== true
+          : result.outcome !== 'interrupted' || result.event.success !== false)) {
+        return [400, { error: 'invalid_guard_result' }]
+      }
+      if (result.outcome === 'done' && result.observation.survival?.risk) {
+        result.outcome = 'interrupted'
+        result.event.success = false
+        result.code = 'unsafe'
+        result.detail = '回执到达时角色仍有危险，请接管。'
+      }
+    } else if (result.event?.kind === 'rescue') return [400, { error: 'unexpected_guard_result' }]
     if (task.agent && (!validSample(result.observation) || result.observation.sampledAt < task.observation.sampledAt)) {
       return [409, { error: 'stale_observation' }]
     }

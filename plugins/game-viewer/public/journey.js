@@ -1,7 +1,7 @@
 const list = v => Array.isArray(v) ? v : []
 const actions = { remember: '记录', update: '修正', forget: '遗忘', archive: '归档', recall: '召回', missing: '未找到' }
 const units = { campfire: '营火', torch: '火把', axe: '斧头', twigs: '树枝', flint: '燧石', berries: '浆果', log: '木头', seeds: '种子', cutgrass: '干草' }
-const skills = { wait: '等待观察', collect: '采集', prepare: '按配方准备', explore: '探索' }
+const skills = { wait: '等待观察', collect: '采集', prepare: '按配方准备', explore: '探索', survive_night: '守夜' }
 const phases = { day: '白天', night: '夜晚', dusk: '黄昏' }
 const kinds = { placed: '已建造', materials: '备齐材料', food: '获得食物', inventory_at_least: '持有',
   inventory_delta: '新增', equipped: '装备', work_finished: '作业完成', entity_seen: '发现', scanned: '扫描',
@@ -9,6 +9,11 @@ const kinds = { placed: '已建造', materials: '备齐材料', food: '获得食
 function describeTrigger(t) {
   if (typeof t === 'string') return t
   if (t?.text) return t.text
+  if (t?.kind === 'fuel_below') return '营火剩余 ≤ ' + t.seconds + ' 秒'
+  if (t?.kind === 'light_lost') return '夜间失去照明'
+  if (t?.kind === 'health_below') return '生命 ≤ ' + Math.round(t.fraction * 100) + '%'
+  if (t?.kind === 'hunger_below') return '饱食度 ≤ ' + Math.round(t.fraction * 100) + '%'
+  if (t?.kind === 'temperature_above') return '体温 ≥ ' + t.degrees
   if (t?.kind === 'seconds_to_night') return '距夜晚 ≤ ' + t.seconds + ' 秒'
   if (t?.kind === 'phase') return '进入' + phases[t.phase]
   if (t?.kind === 'batches') return '执行 ' + t.count + ' 批'

@@ -152,6 +152,7 @@ function delegation(action) {
     return { kind, items: [...new Set(items)] }
   }
   if (kind === 'wait' && action.seconds === undefined && ['day', 'night', 'dusk'].includes(until)) return { kind, until }
+  if (kind === 'survive_night') return { kind }
 }
 
 function parseTrigger(trigger) {
@@ -162,7 +163,11 @@ function parseTrigger(trigger) {
     if (hit && +hit[1] > 0) return { kind: 'seconds_to_night', seconds: +hit[1], text }
     return text
   }
-  const { kind, seconds, phase, count, item } = trigger
+  const { kind, seconds, phase, count, item, fraction, degrees } = trigger
+  if (kind === 'light_lost') return { kind }
+  if (kind === 'fuel_below' && Number.isInteger(seconds) && seconds > 0 && seconds <= 600) return { kind, seconds }
+  if (['health_below', 'hunger_below'].includes(kind) && Number.isFinite(fraction) && fraction > 0 && fraction < 1) return { kind, fraction }
+  if (kind === 'temperature_above' && Number.isFinite(degrees) && degrees >= 0 && degrees <= 100) return { kind, degrees }
   if (kind === 'seconds_to_night' && Number.isInteger(seconds) && seconds > 0 && seconds <= 9999) return { kind, seconds }
   if (kind === 'phase' && ['day', 'dusk', 'night'].includes(phase)) return { kind, phase }
   if (kind === 'batches' && Number.isInteger(count) && count > 0 && count <= 16) return { kind, count }
@@ -224,7 +229,7 @@ export function parseDecision(output, trace) {
   const steps = []
   for (const [index, action] of value.steps.entries()) {
     const path = `steps[${index}]`
-    const skill = delegation(action)
+    const skill = delegation(action?.kind === 'skill' ? action.skill : action)
     if (skill) {
       steps.push({ kind: 'skill', skill })
       continue

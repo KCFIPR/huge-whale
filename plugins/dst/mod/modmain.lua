@@ -131,6 +131,7 @@ local function release(state, status, message)
     runtime = nil
     state.plan = nil
     Actor.stop(state)
+    Actor.detach(state)
     if state.actorTask ~= nil then state.actorTask:Cancel() end
     if state.pollTask ~= nil then state.pollTask:Cancel() end
     notifyTask(state, false, status, message)
@@ -139,7 +140,8 @@ end
 local function cancel(state, message, code, status)
     if runtime ~= state then return end
     if state.journey and (code == "pause" or code == "manual_input" or code == "bridge_connection"
-        or code == "dark" or code == "threat" or code == "fire") then paused = state end
+        or code == "dark" or code == "threat" or code == "fire" or code == "hot"
+        or code == "cold" or code == "injury" or code == "unsafe") then paused = state end
     release(state, status or "cancelled", message)
     request(state, "cancel", { reason = message, code = code,
         sampledAt = state.objective ~= nil and G.GetTime() or nil })
@@ -181,8 +183,10 @@ end
 
 exchange = function(state, kind, fields, retries)
     retries = retries or 0
+    local revision = state.guardCount
+    state.sendingResult = kind == "result"
     request(state, kind, fields, function(data, code)
-        if runtime ~= state then return end
+        if runtime ~= state or (kind == "status" and revision ~= state.guardCount) then return end
         if data == nil or data.version ~= 2 or data.commandId ~= state.id or G.type(data.bridgeId) ~= "string" then
             if (code == nil or code == 0 or code >= 500) and retries < 2 then
                 state.pollTask = state.world:DoStaticTaskInTime(1 + retries * 2, function()
@@ -203,6 +207,20 @@ exchange = function(state, kind, fields, retries)
             return
         end
         state.bridgeId = data.bridgeId
+        state.sendingResult = false
+        if kind == "start" and state.journey and data.protection then
+            local p = data.protection
+            state.protect, state.canMove = true, p.move == true
+            state.canFuel, state.canCraft, state.canTorch, state.canEat = p.fuel, p.craft, p.torch, p.eat
+        end
+        if state.rescue then
+            if kind == "result" and (waiting[data.status] or data.status == "acting") then
+                return state.sendGuard(state.rescue)
+            elseif kind == "guard" and data.status == "guarding" then
+                state.rescue.ack = true
+                return state.finishGuard()
+            end
+        end
         deliverSpeech(state, data.say)
         local plan = data.plan
         if state.stopPending ~= nil and (data.status == "acting" or waiting[data.status]) then
@@ -330,6 +348,28 @@ local function command(player, mode, value, history, heading, explore, useTools,
         for i = G.math.max(1, #recent - 11), #recent do addChat(state, recent[i]) end
     end
     runtime = state
+    if state.journey then
+        Actor.attach(state)
+        state.sendGuard = function(r)
+            exchange(state, "guard", { planId = r.id, risk = r.code, previous = r.previous, sample = r.sample })
+        end
+        state.beginGuard = function(r, message)
+            notifyTask(state, true, "acting", message)
+            -- A pending result must be acknowledged first. A status poll may be discarded.
+            if state.sendingResult then return end
+            if state.pollTask then state.pollTask:Cancel(); state.pollTask = nil end
+            state.sendGuard(r)
+        end
+        state.finishGuard = function()
+            local r = state.rescue
+            if not r or not r.ack or not r.done then return end
+            state.rescue = nil
+            if r.done.outcome == "interrupted" then
+                state.stopPending = { code = "unsafe", message = r.done.detail, status = "cancelled" }
+            end
+            state.onResult(r.done)
+        end
+    end
     state.onResult = function(result)
         if runtime ~= state then return end
         if state.journey then

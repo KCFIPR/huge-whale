@@ -17,6 +17,17 @@ const finish = { type: 'finished', status: 'done', message: '已完成', evidenc
 const observation = { prefab: 'rock1', action: 'mine', item: 'flint', season: 'autumn',
   code: 'source_drop', quantity: 1, confidence: 'observed', confirmed: 1, contradicted: 0 }
 
+test('rescue supersedes a pending plan and shows separate damage, nearby fire and remaining light', () => {
+  const [task] = dstTasks(events(start, plan,
+    { type: 'plan', actionId: 'guard.1', replaced: 'mine', steps: [{ kind: 'rescue', item: 'fire' }] },
+    { type: 'result', planId: 'guard.1', outcome: 'done', event: { kind: 'rescue', success: true,
+      before: { lastHit: { cause: 'fire', loss: 3 }, flame: { prefab: 'evergreen' }, temperature: 65 },
+      actions: ['escape', 'equip torch'] }, observation: { survival: { torchSeconds: 68 } } }))
+  assert.equal(task.path[0].status, 'interrupted')
+  assert.equal(task.path[1].title, '紧急避险 火焰')
+  assert.match(task.path[1].text, /伤害 火焰.*附近火源 evergreen.*体温 65.*远离危险.*装备 火把.*68 秒/)
+})
+
 test('groups interleaved commands, links plans to receipts, and keeps drops separate from gains', () => {
   const [a, b] = dstTasks(events(start, plan, { type: 'dispatch', actionId: 'mine' },
     { ...start, commandId: 'axe', command: '准备斧头' }, { ...plan, commandId: 'axe' },

@@ -92,6 +92,15 @@ export function workingMemory(saved = {}) {
         changes.push({ op: 'remember', type: 'receipt', key, text: compact(text, 140) })
       }
     }
+    if (result.event?.kind === 'rescue') {
+      const { risk, actions, before: hazard } = result.event
+      const hit = hazard?.hits > 0 && hazard.lastHit
+      const at = Number.isInteger(hazard?.x) && Number.isInteger(hazard.z) && ('地块 ' + hazard.x + ',' + hazard.z)
+      note('避险 ' + risk, [at, result.detail, actions.join(' → '),
+        hit && ('近期受伤 ' + hit.cause + (hit.source ? ' / ' + hit.source : ''))].filter(Boolean).join(' '))
+    }
+    const added = result.effects.find(e => e?.kind === 'fuel' && e.verified && e.fuelAfter > e.fuelBefore)
+    if (added) note('营火维护', '已添加 ' + added.item + '，再次添柴前复查当前燃烧状态和剩余夜长。')
     if (result.outcome !== 'done') {
       const action = compact([step.kind, step.item ?? step.target].filter(Boolean).join(' '), 36)
       note('失败 ' + action, compact(result.code, 48) + ' ' + compact(result.detail, 86))

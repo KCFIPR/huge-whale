@@ -3,8 +3,11 @@ import { createWorld, observeWorld, exploration } from './world.js'
 import { planAcquisition } from './acquisition.js'
 import { interpretSkill } from './skills.js'
 import { workingMemory, tokens } from './working-memory.js'
+import { isNightGoal, lighting, permitted } from './survival.js'
 
 export const journeyInstructions = `
+明确的过夜任务可委托 {"kind":"survive_night"}，会按当前配方备照明，临近夜晚建火、补燃料或换火把，分段等待，复查后可再次委托。其他目标另行完成。game.survival 包含 lastHit（伤害原因和来源）、flame（附近火源，不一定是伤害来源）、camp、fuels（单件增加秒数）、torchSeconds、spareSeconds、untilDay（白天为0）、hot 和 risk。避免白天过早点火或添柴。收到 rescue 回执后重新评估原目标和新位置。
+还可用 trigger {"kind":"fuel_below","seconds":30}、{"kind":"health_below","fraction":0.6}、{"kind":"hunger_below","fraction":0.2}、{"kind":"temperature_above","degrees":55}、{"kind":"light_lost"}。
 journey 是跨轮任务。command 是玩家原话，journey.criteria 是已固定的验收条件，不可降低或用子目标替换。先判断玩家是否真的要求操作。未完成时用 plan 继续；暂时缺料、执行失败或 correction 时主动换方案。未确认的笔记、假设、历史地点仅作线索，不授予动作权限。严格遵守玩家限制。仅在 capabilities 含 walk_to 时选择本轮地图节点。分阶段行动，避免把移动放在可能失败的采集之后。
 首次 plan 用 check 表达全部目标，多项用 {"kind":"all","of":[...]}。过夜用 {"kind":"survive","days":1} 表示活到次日；采到食物用 {"kind":"food"}，备齐某配方材料用 {"kind":"materials","item":"campfire"}。建营火、过夜和收集食物是不同条件。先估计离夜晚的时间，留出模型延迟，必要时先装备火把保命。
 plan 可含 strategy:{"current":"当前子目标","pending":["后续目标"],"alternatives":["备选方案"],"trigger":{"kind":"seconds_to_night","seconds":180}}。可选 trigger 也支持 {"kind":"phase","phase":"dusk"}、{"kind":"batches","count":4}（1–16 批）、{"kind":"resource_visible","item":"flint"}。任一批回执满足该条件时暂停当前计划，交还你重新规划。避免重复已满足的条件。
@@ -20,6 +23,11 @@ const fingerprint = game => JSON.stringify([game.day, game.phase, game.inventory
 const blocked = message => ({ status: 'blocked', message })
 
 function triggered(condition, game, batches) {
+  if (condition?.kind === 'light_lost' && game.inLight === false && game.phase === 'night') return '夜间失去照明'
+  if (condition?.kind === 'fuel_below' && game.survival?.camp?.fuelSeconds <= condition.seconds) return '营火燃料不足'
+  if (condition?.kind === 'health_below' && game.health <= condition.fraction) return '生命值不足'
+  if (condition?.kind === 'hunger_below' && game.hunger <= condition.fraction) return '饱食度不足'
+  if (condition?.kind === 'temperature_above' && game.temperature >= condition.degrees) return '体温过高'
   if (condition?.kind === 'seconds_to_night' && Number.isFinite(game.secondsToNight)
     && game.secondsToNight <= condition.seconds) return '距夜晚已不足或等于 ' + condition.seconds + ' 秒'
   if (condition?.kind === 'phase' && game.phase === condition.phase) return '已进入 ' + condition.phase
@@ -42,7 +50,7 @@ function refreshFrontier(step, game) {
     .filter(c => c.offset <= 4).sort((a, b) => a.offset - b.offset)
   return candidates.length ? { ...step, target: candidates[0].id } : step
 }
-const isNightGoal = command => /过(?:完|好|去)?(?:这|第[一1]|一)?(?:个)?(?:夜|晚)|活到(?:明天|天亮|次日|第二天)|撑到天亮/.test(command)
+
 
 export function requiredChecks(command) {
   const checks = []
@@ -151,6 +159,11 @@ export function createJourney(task, { skills, knowledge, restored, emit }) {
     return info
   }
   function propose(decision, id) {
+    const ordersToCheck = decision.skill ? [decision.skill] : decision.steps.map(s => s.skill ?? s)
+    if (ordersToCheck.some(s => !permitted(s, task.protection))) return '计划违反玩家限制，请根据原话调整。'
+    if (!task.protection && ordersToCheck.some(s => s.kind === 'survive_night')) {
+      return '仅在玩家明确指示过夜时使用 survive_night。'
+    }
     if (!state.locked) {
       const [only] = decision.steps
       let proposed = parseCheck(decision.check)
@@ -205,7 +218,7 @@ export function createJourney(task, { skills, knowledge, restored, emit }) {
     for (const [item, recipe] of Object.entries(game.recipes ?? {})) if (recipe?.materials) evidence.add('materials:' + item)
     const moved = progress.revealed > 0 || progress.newCells > 0
     const worked = result.effects.some(e => e?.verified && (e.workAfter < e.workBefore || ['place', 'scan'].includes(e.kind)))
-    const waiting = step.kind === 'wait' && skill?.kind === 'wait' && game.sampledAt > before.sampledAt
+    const waiting = step.kind === 'wait' && ['wait', 'survive_night'].includes(skill?.kind) && game.sampledAt > before.sampledAt
     const stamp = fingerprint(game)
     const improved = moved || worked || waiting || (!state.signatures.includes(action) && stamp !== fingerprint(before))
       || (changes.length > 0 && !state.previous?.includes(stamp))
@@ -232,6 +245,8 @@ export function createJourney(task, { skills, knowledge, restored, emit }) {
     if (state.locked && task.check && goalMet(task.check, task.initial, game, evidence)) {
       skill = undefined
       handoff = undefined
+    } else if (step.kind === 'rescue') {
+      handBack(result.detail || '本地避险后重新评估。')
     } else if (reason && !failed) {
       handBack('策略条件触发，' + reason + '。请评估备选方案。')
     } else if (failed || state.stagnant >= 2 || before.phase !== game.phase || skillRounds >= 16
@@ -256,13 +271,21 @@ export function createJourney(task, { skills, knowledge, restored, emit }) {
       .map(prefab => ({ kind: 'entity_seen', prefab, radius: 12 })).concat(choice.watch.filter(c => c.kind === 'new_tiles'))
     return choice
   }
-  function delegate(game) {
+  function delegate(game, request = skill) {
     const scope = { explore: game.capabilities.includes('walk_to'), adaptive: !!game.explorationBudget,
       walkBudget: game.walkRemaining ?? 0, useTools: true, craftTools: !!knowledge }
-    const { kind, item, items, count } = skill
+    const { kind, item, items, count } = request
     const diagnostics = { source: 'skill', delegation: skill }
     let step, choice
-    if (kind === 'wait') {
+    if (kind === 'survive_night') {
+      if (game.day > task.initial.day && game.health > 0) return { done: true, reason: '已等到次日。' }
+      const choice = lighting(game, task.protection, task.result)
+      if (!choice) return { reason: '请更新游戏端后再使用守夜技能。' }
+      if (choice.prepare) return delegate(game, { kind: 'prepare', item: choice.prepare, count: 1 })
+      if (!choice.step) return { reason: choice.reason }
+      diagnostics.lighting = choice.reason
+      step = choice.step
+    } else if (kind === 'wait') {
       const nextDay = skill.until === 'day' && flatten(task.check).some(c => c.kind === 'survive' && !passed(c))
       if (game.phase === skill.until && !nextDay) return { done: true, reason: '已进入目标阶段。' }
       if (!game.inLight && game.phase === 'night') return { reason: '夜间没有照明，无法等待。' }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-da-feiyu-dst",
-  "version": "0.2.10",
+  "version": "0.3.0",
   "private": true,
   "description": "Command-driven Don't Starve Together assistance for DeepSeek Harness",
   "type": "module",
@@ -16,6 +16,7 @@
     "decision.js",
     "agent.js",
     "journey.js",
+    "survival.js",
     "journal.js",
     "working-memory.js",
     "skills.js",
@@ -31,6 +32,7 @@
     "mod/modmain.lua",
     "mod/modinfo.lua",
     "mod/scripts/dafeiyu_actor.lua",
+    "mod/scripts/dafeiyu_survival.lua",
     "mod/scripts/dafeiyu_work.lua",
     "mod/scripts/dafeiyu_walk.lua",
     "mod/scripts/dafeiyu_scan.lua",

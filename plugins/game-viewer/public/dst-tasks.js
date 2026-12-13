@@ -3,13 +3,16 @@
 const list = value => Array.isArray(value) ? value : []
 const stopped = new Set(['failed', 'blocked', 'cancelled', 'interrupted', 'expired'])
 const names = {
+  fire: '火焰', dark: '黑暗', low_fuel: '营火燃料不足', dusk_light: '临近夜晚', hot: '过热', cold: '失温',
+  hunger: '饥饿', injury: '失血', threat: '敌对生物', camp_close: '离营火过近',
   torch: '火把', cutgrass: '干草', twigs: '树枝', flint: '燧石', axe: '斧头', pickaxe: '镐子',
   campfire: '营火', berries: '浆果', carrot: '胡萝卜', seeds: '种子',
   log: '原木', rocks: '石头', sapling: '树苗', twiggytree: '枝条树', twiggy_nut: '多枝树种',
   rock1: '岩石', rock2: '含金岩石', grass: '草丛', nitre: '硝石', goldnugget: '金块',
 }
 const verbs = { wait: '等待观察', equip: '装备', craft: '制作', mine: '采矿', chop: '砍伐', dig: '挖掘', pick: '采摘',
-  pickup: '拾取', gather: '采集', walk_to: '探索', walk: '移动', scan: '扫描', place: '建造', eat: '食用' }
+  pickup: '拾取', gather: '采集', walk_to: '探索', walk: '移动', scan: '扫描', place: '建造', eat: '食用',
+  rescue: '紧急避险', fuel: '添柴', escape: '远离危险', warm: '靠近热源', stand_back: '退到营火旁' }
 const modes = { player_visible: '玩家可见', full: '完整知识库', snapshot_only: '仅现场快照' }
 const confidence = { disputed: '暂停复用', repeated: '重复确认', observed: '已观察' }
 const trialStops = { declined: '模型放弃试验', changed: '试验目标或条件已改变', invalid_hypothesis: '来源选择格式无效',
@@ -33,6 +36,22 @@ function route(plan, result, ended) {
     return describe(step)
   }).join(' → ') || row.reason || '动作回执'
   const lines = []
+  if (row.lighting) lines.push(row.lighting)
+  if (receipt?.event?.kind === 'rescue') {
+    const { before, actions } = receipt.event
+    const hit = before?.lastHit
+    if (hit) lines.push('伤害 ' + item(hit.cause) + (hit.source ? ' / ' + item(hit.source) : '') + ' −' + Number(hit.loss).toFixed(1))
+    if (before?.flame) lines.push('附近火源 ' + item(before.flame.prefab))
+    if (Number.isFinite(before?.temperature)) lines.push('体温 ' + before.temperature.toFixed(1))
+    for (const action of list(actions)) {
+      const [kind, item] = String(action).split(' ')
+      lines.push(describe({ kind, item }))
+    }
+    lines.push(receipt.event.success ? '已脱险并复查' : '需要接管')
+  }
+  const state = receipt?.observation?.survival
+  if (Number.isFinite(state?.camp?.fuelSeconds)) lines.push('营火约 ' + state.camp.fuelSeconds + ' 秒')
+  if (Number.isFinite(state?.torchSeconds)) lines.push('手持火把约 ' + state.torchSeconds + ' 秒')
   if (row.acquisition?.active && row.acquisition.active !== row.acquisition.root) {
     lines.push('先准备' + item(row.acquisition.active))
   }
@@ -104,6 +123,8 @@ function summarize(events) {
       }
     }
     if (kind === 'plan') {
+      const replaced = plans.get(row.replaced)
+      if (replaced && !replaced.result) replaced.result = { id, detail: { outcome: 'interrupted', detail: '被本地避险打断' } }
       const batch = { plan: { id, detail: row } }
       path.push(batch)
       if (row.actionId) plans.set(row.actionId, batch)
