@@ -1,6 +1,6 @@
 {
   "name": "dsh-da-feiyu-dst",
-  "version": "0.3.0",
+  "version": "0.3.5",
   "private": true,
   "description": "Command-driven Don't Starve Together assistance for DeepSeek Harness",
   "type": "module",
@@ -14,6 +14,8 @@
     "client.js",
     "bridge.js",
     "decision.js",
+    "response.js",
+    "tools/replay-decisions.js",
     "agent.js",
     "journey.js",
     "survival.js",

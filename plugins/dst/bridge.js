@@ -226,6 +226,7 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
         detail: task.result.detail, effects: task.result.effects, event: task.result.event, steps: task.lastSteps },
       ...(journey && { journey: journey.context() }),
       ...(correction ? { correction } : {}),
+      ...(task.formatNotes?.length && { formatNotes: task.formatNotes }),
     }
     const purpose = agent ? agent.beginRequest(next.hypothesis) : correction ? 'plan_repair' : undefined
     if (!agent) report(task, 'request', { requestId, input, phase: task.status, purpose })
@@ -279,19 +280,30 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
         const decision = await decide(prompt, signal, trace)
         if (closed || task.finished || active !== task || controller.signal.aborted) return
         const failure = timeout.aborted ? 'timeout' : trace.failure ?? (decision ? undefined : 'invalid_plan')
+        const problem = failure === 'invalid_plan' && trace.problem
+        if (problem) {
+          const same = correction?.field === problem.field && correction?.code === problem.code
+          problem.attempt = same ? (correction.attempt ?? 1) + 1 : 1
+          if (same) problem.reason += ' 同一字段仍有错误，请按根对象示例重写，省略不必要字段。'
+        }
         report(task, 'decision', { requestId, elapsedMs: Date.now() - startedAt, purpose, ...trace, failure, decision })
+        if (problem?.attempt >= 3) {
+          return finish(task, 'failed', '同一格式错误连续出现三次，已停止重试。' + problem.field + ' ' + problem.reason,
+            { code: 'repeated_format_error', validation: problem.field })
+        }
         if (journey && ['invalid_plan', 'timeout', 'request_failed', 'response_too_large'].includes(failure)) {
-          if (journey.retry((finishText[failure] ?? failure) + ' ' + (trace.validation ?? ''), trace.validation ?? failure)) return
+          const reason = problem ? problem.reason : (finishText[failure] ?? failure) + ' ' + (trace.validation ?? '')
+          if (journey.retry(reason, trace.validation ?? failure, problem || undefined)) return
         }
         if (!journey && failure === 'invalid_plan' && task.mode !== 'chat' && !task.planRepaired) {
           task.planRepaired = true
-          task.planCorrection = { field: trace.validation ?? 'response' }
+          task.planCorrection = problem || { field: trace.validation ?? 'response' }
           task.pending = true
           task.message = '模型正在修正回复格式。'
           return
         }
         if (failure) {
-          const message = finishText[failure] ?? finishText.invalid_plan
+          const message = problem?.reason ?? finishText[failure] ?? finishText.invalid_plan
           const validation = failure === 'invalid_plan' ? trace.validation : undefined
           return finish(task, 'failed', validation ? `${message}（${validation}）` : message, { code: failure, validation })
         }
@@ -329,6 +341,7 @@ export async function startBridge({ port, token, timeoutMs = 90_000, decide, gen
             if (journey.retry(issue, invalid ? 'invalid_action' : 'strategy')) return
             return finish(task, 'blocked', issue, { code: 'repair_limit', invalid })
           }
+          task.formatNotes = trace.repairs?.filter(r => r.warning).slice(0, 4).map(({ field, detail }) => ({ field, detail }))
           publicReply(task, requestId, decision.channelReply)
           task.pending = true
           return

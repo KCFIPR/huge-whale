@@ -16,13 +16,18 @@ const night = { ...base, phase: 'night', secondsToNight: 0, inventory: { log: 1,
     untilDay: 45, fuels: { log: 90, twigs: 15 } } }
 const plan = opts => ({ status: 'plan', goal: '活到明天', message: '守夜', check: { kind: 'survive', days: 1 }, ...opts })
 
-test('only the player can authorize overnight protection and it respects negative clauses', () => {
-  for (const text of ['怎么度过第一晚', '过夜吗？', '只回答如何过夜', '不要过夜', '采集树枝', '不需要过夜']) {
+test('basic rescue applies to actionable tasks, skips questions/opt-outs, and gates overnight watch separately', () => {
+  for (const text of ['怎么度过第一晚', '过夜吗？', '只回答如何过夜', '现在缺什么', '不要自救', '采树枝，禁止避险']) {
     assert.equal(protectionFor(text), undefined)
   }
-  assert.ok(policy.torch && policy.fuel && policy.eat)
+  assert.ok(policy.overnight && policy.torch && policy.fuel && policy.eat)
+  for (const text of ['采集树枝', '探索地图，找到合适的地方搭建一个营地', '不要过夜', '采集树枝，不需要过夜']) {
+    const basic = protectionFor(text)
+    assert.ok(basic && basic.torch && basic.fuel && basic.eat)
+    assert.equal(basic.overnight, false)
+  }
   const p = protectionFor('活到天亮，不要吃东西，不要用火把，禁止添柴，不要做工具')
-  assert.ok(!p.torch && !p.eat && !p.fuel && !p.craft)
+  assert.ok(p.overnight && !p.torch && !p.eat && !p.fuel && !p.craft)
 })
 
 test('night watch uses the measured deficit, reserves, actual targets, heat, hunger and current recipe', () => {
@@ -121,10 +126,19 @@ test('a new hazard during the guard acknowledgement prevents premature resumptio
   assert.equal(h.calls.length, 1)
 })
 
-test('non-survival instructions cannot obtain a rescue or survival skill from chat or a model', async t => {
-  const h = await open(t, () => plan({ steps: [wait] }), '捡一根树枝')
-  assert.equal(h.hello.protection, undefined)
-  assert.equal((await h.send('guard', guard)).http, 409)
+test('non-overnight tasks keep basic rescue while still blocking survive_night and opt-out disables rescue', async t => {
+  const h = await open(t, n => n === 1 ? parseDecision(JSON.stringify(plan({ skill: { kind: 'survive_night' } })))
+    : plan({ steps: [wait] }), '探索地图，搭建一个营地')
+  assert.equal(h.hello.protection.overnight, false)
+  assert.equal(h.hello.protection.torch, true)
+  assert.deepEqual((await h.next()).plan.steps, [wait])
+  assert.equal(h.calls.length, 2)
+  assert.match(h.calls[1].input.correction.reason, /survive_night/)
+  assert.equal((await h.send('guard', { planId: 'guard.1', risk: 'dusk_light' })).status, 'guarding')
+
+  const optedOut = await open(t, () => plan({ steps: [wait] }), '捡一根树枝，不要自救')
+  assert.equal(optedOut.hello.protection, undefined)
+  assert.equal((await optedOut.send('guard', guard)).http, 409)
 })
 
 test('an explicit restriction also blocks direct model orders and delegated preparations', async t => {
@@ -135,6 +149,32 @@ test('an explicit restriction also blocks direct model orders and delegated prep
   assert.deepEqual((await h.next()).plan.steps, [wait])
   assert.equal(h.calls.length, 3)
   assert.match(h.calls[2].input.correction.reason, /玩家限制/)
+})
+
+test('night watch hands control back during daytime once lighting is secured instead of waiting all day', async t => {
+  const daytime = { ...base, secondsToNight: 348, inventory: { torch: 1 }, survival: { spareSeconds: 73, untilDay: 0 } }
+  assert.equal(lighting(daytime, policy).done, true)
+  assert.equal(lighting({ ...daytime, secondsToNight: 55 }, policy).step.kind, 'wait')
+
+  const watch = parseDecision(JSON.stringify(plan({ skill: { kind: 'survive_night' } })))
+  const h = await open(t, n => n === 1 ? plan({ steps: [wait] })
+    : n === 2 ? watch : plan({ steps: [{ kind: 'gather', item: 'cutgrass', count: 2 }] }))
+  const first = await h.next()
+  const craftReady = { ...base, secondsToNight: 348, sampledAt: 2, recipes: { torch: { known: true, materials: true } } }
+  assert.equal((await h.send('result', { outcome: 'done', planId: first.plan.id, observation: craftReady })).http, 200)
+  const craft = await h.next()
+  assert.equal(craft.plan.steps[0].kind, 'craft')
+  const equipped = { ...craftReady, sampledAt: 4, equipment: { hands: 'torch' }, inventory: { torch: 1 },
+    capabilities: [...base.capabilities, 'unequip'], survival: { torchSeconds: 73, untilDay: 0 } }
+  assert.equal((await h.send('result', { outcome: 'done', planId: craft.plan.id, observation: equipped })).http, 200)
+  const unequip = await h.next()
+  assert.equal(unequip.plan.steps[0].kind, 'unequip')
+  const stowed = { ...equipped, sampledAt: 6, equipment: {}, survival: { spareSeconds: 73, untilDay: 0 } }
+  assert.equal((await h.send('result', { outcome: 'done', planId: unequip.plan.id, observation: stowed })).http, 200)
+  const handedBack = await h.next()
+  assert.equal(handedBack.plan.steps[0].kind, 'gather')
+  assert.equal(h.calls.length, 3)
+  assert.match(h.calls[2].input.journey.reason, /交还决策/)
 })
 
 test('night watch stows a freshly built torch, switches to reserve and verifies dawn from snapshots', async t => {
@@ -177,6 +217,10 @@ test('mixed skill wrappers and all bounded survival triggers cause fresh decisio
     assert.match(h.calls[1].input.journey.reason, /策略条件触发/)
   }
   for (const trigger of [{ kind: 'fuel_below', seconds: -2 }, { kind: 'health_below', fraction: 2 }]) {
-    assert.equal(parseDecision(JSON.stringify(plan({ strategy: { current: '观察', trigger }, steps: [wait] }))), null)
+    const trace = {}
+    const response = parseDecision(JSON.stringify(plan({ strategy: { current: '观察', trigger }, steps: [wait] })), trace)
+    assert.equal(typeof response.strategy.trigger, 'string')
+    assert.ok(trace.repairs.some(r => r.warning && r.field === 'strategy.trigger'))
+    assert.deepEqual(response.steps, [wait])
   }
 })

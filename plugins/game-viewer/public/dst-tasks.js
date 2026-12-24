@@ -78,7 +78,7 @@ function summarize(events) {
   const final = end?.detail ?? {}
   const stats = final.evidence ?? {}
   const hits = new Map(), issues = new Map(), learned = new Map(), plans = new Map()
-  const path = []
+  const path = [], repairs = []
   const hit = (title, text, event) => {
     const key = title + '|' + text
     if (!hits.has(key)) hits.set(key, { title, text, event })
@@ -151,8 +151,20 @@ function summarize(events) {
       }
       if (stopped.has(row.outcome)) issue('动作中断', row.detail || row.code || row.outcome, id)
     }
-    if (kind === 'decision' && (row.failure || (row.validation && row.validation !== 'accepted'))) {
-      issue('模型返回', row.failure ?? row.validation, id)
+    if (kind === 'decision') {
+      const changes = list(row.repairs)
+      if (changes.length) {
+        const warnings = changes.filter(c => c.warning).length
+        const title = row.failure ? '修复后仍未通过' : warnings ? '已处理，含可选字段降级' : '本地修复通过'
+        repairs.push({ title, text: changes.map(c => c.field + ' · ' + c.detail).join(' / '),
+          warning: !!row.failure || warnings > 0, event: id })
+      }
+      if (row.problem) {
+        const p = row.problem
+        issue('格式错误' + (p.attempt > 1 ? ' · 连续 ' + p.attempt + ' 次' : ''), p.field + ' · ' + p.reason, id)
+      } else if (row.failure || (row.validation && row.validation !== 'accepted')) {
+        issue('模型返回', row.failure ?? row.validation, id)
+      }
     }
     if (kind === 'skill_store' && row.status && row.status !== 'saved') {
       const message = { trial_rejected: '本次未通过验收，未保存新技能', superseded: '已有更新版本',
@@ -173,7 +185,7 @@ function summarize(events) {
   }
   return { id: events[0].commandId, title: first.command || final.goal || '历史指令',
     status: final.status ?? 'pending', at: events[0].at, command: events[0].id, last: events.at(-1).id,
-    message: final.message ?? events.at(-1).subtitle, mode, build, trial,
+    message: final.message ?? events.at(-1).subtitle, mode, build, trial, repairs,
     requests: stats.modelRequests ?? requests, seconds: stats.gameSeconds, tiles: stats.newTiles,
     path: path.map(({ plan, result }) => route(plan, result, !!end)),
     hits: [...hits.values()], issues: [...issues.values()], learned: [...learned.values()] }

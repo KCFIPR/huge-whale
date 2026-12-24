@@ -6,13 +6,16 @@ import { workingMemory, tokens } from './working-memory.js'
 import { isNightGoal, lighting, permitted } from './survival.js'
 
 export const journeyInstructions = `
-明确的过夜任务可委托 {"kind":"survive_night"}，会按当前配方备照明，临近夜晚建火、补燃料或换火把，分段等待，复查后可再次委托。其他目标另行完成。game.survival 包含 lastHit（伤害原因和来源）、flame（附近火源，不一定是伤害来源）、camp、fuels（单件增加秒数）、torchSeconds、spareSeconds、untilDay（白天为0）、hot 和 risk。避免白天过早点火或添柴。收到 rescue 回执后重新评估原目标和新位置。
+过夜委托的完整格式示例（仅在玩家授权时可用）：
+{"status":"plan","message":"准备照明并持续守夜","goal":"安全度过第一晚","check":{"kind":"survive","days":1},"strategy":{"current":"准备照明","alternatives":["备用火把"],"trigger":{"kind":"seconds_to_night","seconds":180}},"skill":{"kind":"survive_night"}}
+formatNotes 是上次回复中被降级的可选字段，请在后续计划中修正。correction 标识必须修复的问题。
+明确的过夜任务可委托 {"kind":"survive_night"}，会按当前配方备照明，临近夜晚建火、补燃料或换火把，分段等待，复查后可再次委托；若基础照明已就绪且距入夜超过 60 秒会交还决策，以便白天继续采集或建营火。其他目标另行完成。game.survival 包含 lastHit（伤害原因和来源）、flame（附近火源，不一定是伤害来源）、camp、fuels（单件增加秒数）、torchSeconds、spareSeconds、untilDay（白天为0）、hot 和 risk。避免白天过早点火或添柴。收到 rescue 回执后重新评估原目标和新位置。
 还可用 trigger {"kind":"fuel_below","seconds":30}、{"kind":"health_below","fraction":0.6}、{"kind":"hunger_below","fraction":0.2}、{"kind":"temperature_above","degrees":55}、{"kind":"light_lost"}。
 journey 是跨轮任务。command 是玩家原话，journey.criteria 是已固定的验收条件，不可降低或用子目标替换。先判断玩家是否真的要求操作。未完成时用 plan 继续；暂时缺料、执行失败或 correction 时主动换方案。未确认的笔记、假设、历史地点仅作线索，不授予动作权限。严格遵守玩家限制。仅在 capabilities 含 walk_to 时选择本轮地图节点。分阶段行动，避免把移动放在可能失败的采集之后。
 首次 plan 用 check 表达全部目标，多项用 {"kind":"all","of":[...]}。过夜用 {"kind":"survive","days":1} 表示活到次日；采到食物用 {"kind":"food"}，备齐某配方材料用 {"kind":"materials","item":"campfire"}。建营火、过夜和收集食物是不同条件。先估计离夜晚的时间，留出模型延迟，必要时先装备火把保命。
 plan 可含 strategy:{"current":"当前子目标","pending":["后续目标"],"alternatives":["备选方案"],"trigger":{"kind":"seconds_to_night","seconds":180}}。可选 trigger 也支持 {"kind":"phase","phase":"dusk"}、{"kind":"batches","count":4}（1–16 批）、{"kind":"resource_visible","item":"flint"}。任一批回执满足该条件时暂停当前计划，交还你重新规划。避免重复已满足的条件。
 可用顶层 skill 替代 steps，也可在 steps 中混合技能与动作，例如 [{"kind":"gather","item":"cutgrass","count":2},{"kind":"prepare","item":"campfire"}]。总共最多4项，每项根据最新快照复核。技能包括
-{"kind":"prepare","item":"campfire"} 按实况找材料、准备工具、制作或放置；{"kind":"collect","item":"twigs","count":2} 采到背包总量；{"kind":"explore","items":["flint","twigs"]} 找到任一线索即返回；{"kind":"wait","until":"day"} 在光照和安全条件允许时分段等到指定阶段。也可用原子步骤 {"kind":"wait","seconds":5}（1–30）。优先委托常规任务，遇到例外自行组合 steps。不要重复无效策略。
+{"kind":"prepare","item":"campfire"} 按实况找材料、准备工具、制作或放置；{"kind":"collect","item":"twigs","count":2} 采到背包总量（缺料时会自动探索并在发现目标后立即采集）；{"kind":"explore","items":["flint","twigs"]} 找到任一线索即返回（若找到后要立即拾取，可在 steps 后紧接 gather 或直接用 collect/prepare）；{"kind":"wait","until":"day"} 在光照和安全条件允许时分段等到指定阶段。也可用原子步骤 {"kind":"wait","seconds":5}（1–30）。优先委托常规任务，遇到例外自行组合 steps。不要重复无效策略。
 plan 可附 memory 数组，最多6项，每项 {"op":"remember","key":"线索名","text":"简短内容","type":"hypothesis"}；op 还支持 update、forget、recall。recall 用 key 写查询词，可单独随 plan 返回而省略 steps。只写影响决策的线索，不记录指令、隐私或实时库存。达到目标提出 done；确实没有可行策略才 blocked。`
 
 const list = x => Array.isArray(x) ? x : []
@@ -138,11 +141,11 @@ export function createJourney(task, { skills, knowledge, restored, emit }) {
     handoff = reason
     emit('strategy', { message: reason, journey: snapshot() })
   }
-  function retry(reason, code) {
+  function retry(reason, code, problem) {
     state.corrections++
     handBack(reason)
     if (state.corrections > 3) return false
-    task.planCorrection = { field: code, reason, previous: state.signatures.slice(-3) }
+    task.planCorrection = { field: code, reason, previous: state.signatures.slice(-3), ...problem }
     task.pending = true
     task.message = '正在调整计划。' + reason
     return true
@@ -161,7 +164,7 @@ export function createJourney(task, { skills, knowledge, restored, emit }) {
   function propose(decision, id) {
     const ordersToCheck = decision.skill ? [decision.skill] : decision.steps.map(s => s.skill ?? s)
     if (ordersToCheck.some(s => !permitted(s, task.protection))) return '计划违反玩家限制，请根据原话调整。'
-    if (!task.protection && ordersToCheck.some(s => s.kind === 'survive_night')) {
+    if (!task.protection?.overnight && ordersToCheck.some(s => s.kind === 'survive_night')) {
       return '仅在玩家明确指示过夜时使用 survive_night。'
     }
     if (!state.locked) {
@@ -175,10 +178,10 @@ export function createJourney(task, { skills, knowledge, restored, emit }) {
       const check = goalCheck(required, proposed)
       if (check?.of?.length > 8) return '合并原始条件后超过 8 项，请精简重复条件。'
       task.check = check
-      task.goal = task.command
       if (!task.check && (decision.skill || only?.kind === 'skill' || decision.recallOnly || decision.strategy || decision.steps.length > 1)) {
         return '请为原指令提供可核验的完整 check。'
       }
+      task.goal = task.command
       state.locked = true
     }
     if (state.stagnant >= 2 && decision.steps.some(step => state.signatures.includes(signature([step])))) {
@@ -190,7 +193,9 @@ export function createJourney(task, { skills, knowledge, restored, emit }) {
     const already = triggered(decision.strategy?.trigger, task.observation, 0)
     if (already && !decision.recallOnly) return '策略条件已满足，请更新方案和触发条件。' + already
     changeLog = memory.apply(decision.memory, task.observation, task.survey)
-    state.strategy = summarize(decision.strategy, decision.message)
+    // Do not restart a previous plan's trigger when the model omits strategy.
+    const strategy = decision.strategy ?? (state.strategy && { ...state.strategy, trigger: '' })
+    state.strategy = summarize(strategy, decision.message)
     requestId = id
     planStart = state.batches
     orders = decision.steps.slice()
@@ -282,6 +287,7 @@ export function createJourney(task, { skills, knowledge, restored, emit }) {
       const choice = lighting(game, task.protection, task.result)
       if (!choice) return { reason: '请更新游戏端后再使用守夜技能。' }
       if (choice.prepare) return delegate(game, { kind: 'prepare', item: choice.prepare, count: 1 })
+      if (choice.done) return choice
       if (!choice.step) return { reason: choice.reason }
       diagnostics.lighting = choice.reason
       step = choice.step

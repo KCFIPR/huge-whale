@@ -300,6 +300,15 @@ local function watchedTravel(state, step)
             return kind == "pick" or kind == "pickup" or (state.useTools and Work.material(entity, kind) ~= nil)
                 or testable(state, entity, kind)
         end
+    elseif state.journey then
+        filter = function(entity)
+            if not inScope(state, entity) then return false end
+            local pick = component(entity, "pickable")
+            if pick ~= nil and (not pick:CanBePicked() or entity:HasTag("burnt")) then return false end
+            local pickup = component(entity, "inventoryitem")
+            if pickup ~= nil and (pickup.owner ~= nil or not pickup.canbepickedup or entity:HasTag("heavy")) then return false end
+            return true
+        end
     end
     local watcher, watchError = Watch.start(state.body, conditions, filter)
     if watchError ~= nil then return completion(state, "failed", watchError, "当前角色的地图观测暂不可用。") end

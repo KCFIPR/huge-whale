@@ -28,6 +28,19 @@ test('rescue supersedes a pending plan and shows separate damage, nearby fire an
   assert.match(task.path[1].text, /伤害 火焰.*附近火源 evergreen.*体温 65.*远离危险.*装备 火把.*68 秒/)
 })
 
+test('repair records link to decisions and distinguish local transformations from repeated rejections', () => {
+  const [task] = dstTasks(events(start,
+    { type: 'decision', repairs: [{ field: 'plan', detail: '展开层级' }] },
+    { type: 'decision', repairs: [{ field: 'memory[1]', warning: true, detail: '忽略一项' }] },
+    { type: 'decision', failure: 'invalid_plan', problem: { field: 'steps', reason: '冲突', attempt: 2 } }))
+  assert.equal(task.repairs[0].event, 'e1')
+  assert.match(task.repairs[0].text, /展开层级/)
+  assert.ok(task.repairs[1].warning)
+  assert.equal(task.issues.length, 1)
+  assert.match(task.issues[0].title, /连续 2 次/)
+  assert.equal(task.issues[0].event, 'e3')
+})
+
 test('groups interleaved commands, links plans to receipts, and keeps drops separate from gains', () => {
   const [a, b] = dstTasks(events(start, plan, { type: 'dispatch', actionId: 'mine' },
     { ...start, commandId: 'axe', command: '准备斧头' }, { ...plan, commandId: 'axe' },

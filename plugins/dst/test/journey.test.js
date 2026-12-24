@@ -240,6 +240,40 @@ test('player restrictions and hostile chat do not turn into movement authority',
   assert.ok(!(await h.next()).plan)
 })
 
+test('repeated conflicting fields stop before a fourth request without dispatching anything', async t => {
+  const bad = plan({ steps: [seed], plan: { goal: '另一个目标' } })
+  const h = await open(t, [bad, bad, bad, plan({ steps: [seed] })])
+  await h.send('start', start)
+  const end = await h.next()
+  assert.equal(end.status, 'failed')
+  assert.equal(h.calls.length, 3)
+  assert.equal(h.calls[1].correction.field, 'plan.goal')
+  assert.equal(h.calls[2].correction.attempt, 2)
+  assert.equal(h.calls[2].correction.code, 'conflict')
+  assert.match(h.calls[2].correction.reason, /内外层/)
+  assert.ok(!h.events.some(r => r.type === 'dispatch'))
+})
+
+test('repairs use the original permissions, retain strategy and surface skipped metadata at the next request', async t => {
+  const h = await open(t, [
+    { status: 'plan', plan: { goal: command, actions: { kind: 'walk_to', target: 'f:0:0' } } },
+    { status: 'plan', plan: { goal: command, actions: seed, strategy: { current: '备料', pending: ['过夜'], trigger: { kind: 'bad' } },
+      memory: [{ op: 'bad' }, { op: 'remember', key: '林地', text: '西侧' }] } },
+    plan({ steps: [wait] }), plan({ steps: [wait] }),
+  ])
+  await h.send('start', start)
+  const first = await h.next()
+  assert.equal(h.calls[1].correction.field, 'invalid_action')
+  assert.deepEqual(first.plan.steps, [seed])
+  const game = { ...base, sampledAt: 3, inventory: { seeds: 1 } }
+  const next = await h.result(first, game)
+  assert.deepEqual(h.calls[2].formatNotes.map(n => n.field), ['memory[0]', 'strategy.trigger'])
+  assert.equal(h.calls[2].journey.notes[0].text, '西侧')
+  await h.result(next, { ...game, sampledAt: 7 })
+  assert.deepEqual(h.calls[3].journey.strategy.pending, ['过夜'])
+  assert.equal(h.calls[3].formatNotes, undefined)
+})
+
 test('accepts the two real response shapes and runs a mixed plan against refreshed snapshots', async t => {
   const strategy = { current: '先收集干草，再准备营火', trigger: '距离夜晚不足约180秒时改用火把方案' }
   const gather = { kind: 'gather', item: 'cutgrass', count: 2 }
@@ -248,7 +282,7 @@ test('accepts the two real response shapes and runs a mixed plan against refresh
   const repaired = parseDecision(JSON.stringify(raw))
   assert.equal(repaired.message, strategy.current)
   assert.equal(repaired.strategy.trigger.seconds, 180)
-  assert.equal(parseDecision(JSON.stringify({ ...raw, strategy: undefined })), null)
+  assert.match(parseDecision(JSON.stringify({ ...raw, strategy: undefined })).message, /采集 cutgrass.*准备 campfire/)
   for (const bad of [{ kind: 'prepare', item: 'bad value' }, { kind: 'explore', items: [] },
     { kind: 'collect', item: 'log', count: -1 }, { kind: 'wait', until: 'day', seconds: 1 }]) {
     assert.equal(parseDecision(JSON.stringify({ ...raw, steps: [gather, bad] })), null)

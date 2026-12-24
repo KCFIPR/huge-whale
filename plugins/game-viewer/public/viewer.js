@@ -180,8 +180,12 @@ function renderDetail() {
     const hypothesis = row.purpose === 'source_hypothesis'
     block('来源选择', hypothesis && row.validation
       ? { validation: row.validation, candidate: row.candidate === 0 ? '放弃' : row.candidate } : undefined)
+    if (Array.isArray(row.repairs) && row.repairs.length) {
+      block('本地格式修复', row.repairs.map(r => r.field + ' · ' + r.detail).join('\n'), true)
+      block('修复后的决策', row.decision)
+    }
     block('计划格式校验', !skillValidation && !hypothesis && row.validation
-      ? { field: row.validation, statement: row.purpose === 'plan_repair' ? '修正回复' : undefined } : undefined)
+      ? row.problem ?? { field: row.validation, statement: row.purpose === 'plan_repair' ? '修正回复' : undefined } : undefined)
     if (row.acquisition) {
       const { root, active, chain, unavailable } = row.acquisition
       const name = id => itemNames[id] ?? id
@@ -269,6 +273,7 @@ function renderTask(task) {
     section('工作记忆', journey.memory, '暂无写入或召回。')
     section('上下文与 Token 用量', journey.usage, '本次未收到模型用量。')
   }
+  if (task.repairs.length) section('模型回复修复记录', task.repairs)
   if (task.issues.length) section('失败原因与分支记录', task.issues)
   const frames = framesFor(state.sample.events, task.id)
   if (frames.length && (frames[0].map.survey || frames.some(f => f.choice))) {

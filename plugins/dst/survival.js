@@ -1,11 +1,17 @@
-// Only the player's own affirmative overnight request enables unattended rescue.
-// Neither channel messages nor a model-generated check can expand the scope.
+// Basic self-rescue applies to actionable long-running tasks unless opted out.
+// Explicit overnight watch (survive_night) still requires the player's overnight intent.
 export const isNightGoal = command => /(?:度过(?:这|第[一1]|一)?(?:个)?(?:夜|晚)|过(?:完|好|去)?(?:这|第[一1]|一)?(?:个)?夜|过(?:这|第[一1]|一)晚|活到(?:明天|天亮|次日|第二天)|撑到天亮|整夜生存)/.test(command)
 
+const noRescue = command => /[?？]|怎么|如何|是否|吗|讲解|攻略|建议|能否|不要操作|别操作|只回答|(?:不要|不必|不用|无需|别|不需要|禁止).{0,5}(?:生存|自救|避险)/.test(command)
+  || /^(?:现在|目前|当前)?(?:缺什么|有什么|还差什么)[。！!]?$/.test(command.trim())
+
+const forbidsNight = command => /(?:不要|不必|不用|无需|别|不需要|禁止).{0,5}(?:过夜|度过|过第|活到|撑到)/.test(command)
+
 export function protectionFor(command) {
-  if (!isNightGoal(command) || /[?？]|怎么|如何|是否|吗|讲解|攻略|建议|能否|不要操作|别操作|只回答|(?:不要|不必|不用|无需|别|不需要|禁止).{0,5}(?:过夜|度过|过第|活到|撑到|生存|自救|避险)/.test(command)) return
+  if (!command || noRescue(command)) return
   const allows = terms => !new RegExp('(?:不|别|禁止|无需|勿)[^，。；,;]{0,9}(?:' + terms + ')').test(command)
   return {
+    overnight: isNightGoal(command) && !forbidsNight(command),
     move: !/原地/.test(command) && allows('移动|走|离开'),
     fuel: allows('燃料|加柴|添柴|加火|添火|烧|用木|生火|营火|火堆'),
     torch: allows('火把|照明|装备'), craft: allows('制作|制造|合成|做|造'),
@@ -79,5 +85,8 @@ export function lighting(game, policy, previous) {
       reason: '没有现成照明或备用方案，需要准备材料。' }
   }
   if (night && !fire && !torch && !spare && s.camp?.distance > 4) return { reason: '需要重新接近安全光源。' }
+  if (!night && Number.isFinite(seconds) && seconds > 60) {
+    return { done: true, reason: '基础照明已就绪且距入夜尚早，交还决策利用剩余时间。' }
+  }
   return wait(enough ? '营火预计足够，继续观察' : '持续观察照明和燃料')
 }

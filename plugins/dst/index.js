@@ -110,7 +110,7 @@ export async function apply(ctx, config) {
         const { character: _character, ...state } = input
         const output = await modelText(input.journey ? system + journeyInstructions : system, state, signal, trace)
         if (output === null) return null
-        const decision = parseDecision(output, trace)
+        const decision = parseDecision(output, trace, { goal: input.goal })
         if (!decision) trace.failure = 'invalid_plan'
         return decision
       },

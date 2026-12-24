@@ -1,6 +1,6 @@
 # 通用游戏 Agent 的学习与决策设计
 
-设计讨论稿，2026-12-12。第一批验证环境为 [STS2](../plugins/sts2/README.md) 和 [饥荒联机版](../plugins/dst/README.md)。饥荒的首版实现见 [dafeiyu-dst 改造方案](dafeiyu-dst.md)。
+设计讨论稿，2026-12-12。第一批验证环境为 [STS2](../plugins/sts2/README.md) 和 [饥荒联机版](../plugins/dst/README.md)。饥荒的首版实现见 [dafeiyu-dst 改造方案](dafeiyu-dst.md)，阶段一的技术沉淀、不足与路线复盘见 [阶段一里程碑复盘](game-agent-milestone-1.md)。
 
 ## 1. 要验证的判断
 

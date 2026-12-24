@@ -1,3 +1,5 @@
+import { normalizeResponse, note, problem } from './response.js'
+
 const prefabs = /^[a-z][a-z0-9_]{0,59}$/
 const targetId = /^[0-9]{1,16}$/
 const mapTargetId = /^[fr]:-?\d{1,6}:-?\d{1,6}$/
@@ -16,7 +18,9 @@ game 中的 capabilities、targets、items、recipes 是 Lua 给出的可选动�
 knowledge 是玩法参考。possible 仅为潜在来源，candidates 是当前观察，authorized 只表示动作获准。阶段未知时不可假定产量。ground 掉落需完成作业后重新观察并拾取，不能当作已入包。配方以角色实况为准，静态定义不代表已解锁。
 relativeAngle 是目标与角色正面的夹角，接近 0 表示在角色面前。inventory 包含已装备物品。频道 receivedAt 是客户端记录的相对时间。
 每次只返回一个 JSON 对象。status 为 plan、done、blocked、clarify、reply 或 ignore。message 是给房主看的简短中文。可选 channelReply 为可在当前公开频道发送的一句话，只写行动意图或结果。
-plan 必须包含 goal（简短完成标准）和 steps（1 到 4 步），journey 模式也可委托单个 skill。营火的 fuelFraction 是剩余比例，burning 表示燃料正在消耗，fuelSeconds 是按当下消耗速度估算的剩余秒数，未知时不要猜测。注意等待模型期间游戏仍在运行，不要在火堆上停留。动作格式：
+当 status 为 "plan" 时，goal、check、steps、skill、strategy、memory 都是与 status 同级的根字段。禁止另建 plan 对象。goal 写原始目标，steps 是 1 到 4 步的数组。journey 可用单个 skill 代替 steps，两者不能同时给出。没有内容的可选字段请省略。仅格式示例，不代表玩家授权：
+{"status":"plan","message":"采集干草","goal":"持有两份干草","check":{"kind":"inventory_at_least","item":"cutgrass","count":2},"steps":[{"kind":"gather","item":"cutgrass","count":2}]}
+营火的 fuelFraction 是剩余比例，burning 表示燃料正在消耗，fuelSeconds 是按当下消耗速度估算的剩余秒数，未知时不要猜测。注意等待模型期间游戏仍在运行，不要在火堆上停留。动作格式：
 - gather: {"kind":"gather","item":"cutgrass","count":3}，count 为背包目标总数。数量含糊的单独采集请求（如“采些树枝”）设 bestEffort:true，利用 game.resourceCounts 选择数量，能增加一份就算有成果。为配方攒材料时优先遵循配方数量。
 - walk: {"kind":"walk","direction":"left","distance":8,"stopAt":"water"}。只在 capabilities 里有 walk 时使用。left/right/up/down 以玩家发送时的屏幕为准，survey 用于明确让你四处找东西。每段 2–8 单位，范围耗尽或被阻挡后报告结果。stopAt 可省略。走到水边的任务用 {"kind":"near_water"} 验收，走后用新快照核对。明确让你边找边生火时，缺料先走一小段并看新快照。
 - walk_to: {"kind":"walk_to","target":"f:40:86","maxSeconds":14,"stopWhen":[{"kind":"entity_seen","prefab":"flint","radius":10}]}。目标来自 game.exploredMap.frontiers（探索边缘）或 waypoints（已知道路节点）。tiles 是已揭示地块，x/z 相对当前格，空白为未知。trail 是已走过地块，roadSteps 是此路线的道路地块数。开图选边缘，沿路找东西可选道路节点。Lua 沿已知路线走，段结束后按新地图选下一段。
@@ -68,45 +72,51 @@ function parseMotionOptions(step, invalid) {
 }
 
 export function parseStep(step, invalid = () => null) {
-  if (step?.kind === 'wait' && Number.isInteger(step.seconds) && step.seconds >= 1 && step.seconds <= 30) {
+  if (step?.kind === 'wait') {
+    if (!Number.isInteger(step.seconds) || step.seconds < 1 || step.seconds > 30) return invalid('seconds')
     return { kind: 'wait', seconds: step.seconds }
   }
-  if (step?.kind === 'gather' && isPrefab(step.item) && Number.isInteger(step.count)
-    && step.count >= 1 && step.count <= 40) {
+  if (step?.kind === 'gather') {
+    if (!isPrefab(step.item)) return invalid('item')
+    if (!Number.isInteger(step.count) || step.count < 1 || step.count > 40) return invalid('count')
     const gather = { kind: 'gather', item: step.item, count: step.count }
     if (step.bestEffort === true) gather.bestEffort = true
     return gather
   }
-  if (step?.kind === 'walk' && directions.has(step.direction) && Number.isInteger(step.distance)
-    && step.distance >= 2 && step.distance <= 8 && (step.stopAt == null || step.stopAt === 'water')) {
+  if (step?.kind === 'walk') {
+    if (!directions.has(step.direction)) return invalid('direction')
+    if (!Number.isInteger(step.distance) || step.distance < 2 || step.distance > 8) return invalid('distance')
+    if (step.stopAt != null && step.stopAt !== 'water') return invalid('stopAt')
     const options = parseMotionOptions(step, invalid)
     return options && { kind: 'walk', direction: step.direction, distance: step.distance,
       ...(step.stopAt ? { stopAt: step.stopAt } : {}), ...options }
   }
-  if (step?.kind === 'walk_to' && typeof step.target === 'string' && mapTargetId.test(step.target)) {
+  if (step?.kind === 'walk_to') {
+    if (typeof step.target !== 'string' || !mapTargetId.test(step.target)) return invalid('target')
     const options = parseMotionOptions(step, invalid)
     return options && { kind: 'walk_to', target: step.target, ...options }
   }
-  if (targetActions.has(step?.kind) && typeof step.target === 'string' && targetId.test(step.target)) {
+  if (targetActions.has(step?.kind)) {
+    if (typeof step.target !== 'string' || !targetId.test(step.target)) return invalid('target')
     const target = { kind: step.kind, target: step.target }
     if (step.finish !== undefined) {
       if (!['chop', 'mine', 'dig'].includes(step.kind) || typeof step.finish !== 'boolean') return invalid('finish')
       if (step.finish) target.finish = true
     }
     if (!targetItems.has(step.kind)) return target
-    if (!isPrefab(step.item)) return null
+    if (!isPrefab(step.item)) return invalid('item')
     if (step.kind === 'take' || step.kind === 'store') {
       const count = step.count ?? 1
-      return Number.isInteger(count) && count >= 1 && count <= 40 ? { ...target, item: step.item, count } : null
+      return Number.isInteger(count) && count >= 1 && count <= 40 ? { ...target, item: step.item, count } : invalid('count')
     }
     return { ...target, item: step.item }
   }
-  if (!itemActions.has(step?.kind)) return null
+  if (!itemActions.has(step?.kind)) return invalid('kind')
   const slot = canonicalSlot(step.slot)
-  if (step.kind === 'unequip') return equipmentSlots.has(slot) ? { kind: 'unequip', slot } : null
-  if (!isPrefab(step.item)) return null
+  if (step.kind === 'unequip') return equipmentSlots.has(slot) ? { kind: 'unequip', slot } : invalid('slot')
+  if (!isPrefab(step.item)) return invalid('item')
   if (step.kind === 'equip' && step.slot !== undefined) {
-    return equipmentSlots.has(slot) ? { kind: 'equip', item: step.item, slot } : null
+    return equipmentSlots.has(slot) ? { kind: 'equip', item: step.item, slot } : invalid('slot')
   }
   return { kind: step.kind, item: step.item }
 }
@@ -175,56 +185,89 @@ function parseTrigger(trigger) {
   return null
 }
 
-export function parseDecision(output, trace) {
-  function invalid(field) {
-    if (trace) trace.validation = field
+function optionalMemory(input, trace) {
+  const memory = []
+  if (input === undefined) return memory
+  if (!Array.isArray(input)) {
+    note(trace, 'memory', 'skipped', '记忆必须是数组，本轮未写入', true)
+    return memory
+  }
+  if (input.length > 6) note(trace, 'memory', 'limit', '只处理前 6 项记忆', true)
+  for (const [i, change] of input.slice(0, 6).entries()) {
+    const key = compact(change?.key, 36)
+    const text = compact(change?.text, 140)
+    if (!key || !['remember', 'update', 'forget', 'recall'].includes(change.op)
+      || (!text && !['forget', 'recall'].includes(change.op))) {
+      note(trace, 'memory[' + i + ']', 'skipped', '跳过无效记忆，请检查 op、key 和 text', true)
+      continue
+    }
+    memory.push({ op: change.op, key, text, type: change.type === 'hypothesis' ? 'hypothesis' : 'note' })
+  }
+  return memory
+}
+
+function optionalStrategy(input, message, trace) {
+  if (input == null) return
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    note(trace, 'strategy', 'skipped', '忽略格式错误的策略', true)
+    return
+  }
+  const strings = items => Array.isArray(items) ? items.slice(0, 5).map(t => compact(t, 90)).filter(Boolean) : []
+  let trigger = parseTrigger(input.trigger)
+  if (trigger === null) {
+    trigger = compact(JSON.stringify(input.trigger), 90)
+    note(trace, 'strategy.trigger', 'description', '条件无法识别或数值越界，仅保留描述，不自动触发', true)
+  } else if (typeof trigger === 'string' && trigger) {
+    note(trace, 'strategy.trigger', 'description', '文本仅作提示，自动切换请使用结构化条件', true)
+  }
+  let current = compact(input.current, 100)
+  if (!current) {
+    current = compact(message, 100)
+    note(trace, 'strategy.current', 'summary', '使用计划说明补充当前子目标')
+  }
+  return { current, pending: strings(input.pending), alternatives: strings(input.alternatives), trigger }
+}
+
+function actionSummary(steps, skill) {
+  const labels = { survive_night: '守夜', wait: '等待观察', prepare: '准备', collect: '收集', gather: '采集',
+    walk: '移动', walk_to: '探索', explore: '探索', craft: '制作', place: '建造', equip: '装备', fuel: '添柴' }
+  if (!skill && !steps.length) return '检索工作记忆'
+  return compact((skill ? [skill] : steps).map(s => {
+    const a = s.skill ?? s
+    return [labels[a.kind] ?? a.kind, a.item ?? a.direction].filter(Boolean).join(' ')
+  }).join(' → '), 140)
+}
+
+export function parseDecision(output, trace, context = {}) {
+  function invalid(field, code, reason) {
+    if (trace) {
+      trace.validation = field
+      trace.problem = problem(field, code, reason)
+    }
     return null
   }
-  let value
-  try {
-    value = JSON.parse(output.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''))
-  } catch {
-    return invalid('json')
-  }
-  const status = value?.status
+  const value = normalizeResponse(output, trace, invalid)
+  if (!value) return null
+  const status = value.status
   if (!['plan', 'done', 'blocked', 'clarify', 'reply', 'ignore'].includes(status)) return invalid('status')
-  const message = compact(value.message, 140) || (status === 'plan' && compact(value.strategy?.current, 140))
+  let message = compact(value.message, 140)
   const channelReply = compact(value.channelReply, 100)
-  if (!message && status !== 'ignore') return invalid('message')
-  const memory = []
-  if (value.memory !== undefined) {
-    if (!Array.isArray(value.memory) || value.memory.length > 6) return invalid('memory')
-    for (const change of value.memory) {
-      const key = compact(change?.key, 36)
-      const text = compact(change?.text, 140)
-      if (!key || !['remember', 'update', 'forget', 'recall'].includes(change.op)
-        || (!text && !['forget', 'recall'].includes(change.op))) return invalid('memory')
-      memory.push({ op: change.op, key, text, type: change.type === 'hypothesis' ? 'hypothesis' : 'note' })
-    }
-  }
   if (status !== 'plan') {
+    if (!message && status !== 'ignore') return invalid('message')
     if (status !== 'done' || value.check === undefined) return { status, message, channelReply }
     const check = parseCheck(value.check)
     return check ? { status, message, channelReply, check } : invalid('check')
   }
+  const memory = optionalMemory(value.memory, trace)
   const extra = memory.length ? { memory } : {}
-  if (value.strategy) {
-    const { current, pending, alternatives, trigger } = value.strategy
-    const strings = items => Array.isArray(items) ? items.slice(0, 5).map(t => compact(t, 90)).filter(Boolean) : []
-    if (!compact(current, 100)) return invalid('strategy.current')
-    const condition = parseTrigger(trigger)
-    if (condition === null) return invalid('strategy.trigger')
-    extra.strategy = { current: compact(current, 100), pending: strings(pending), alternatives: strings(alternatives),
-      trigger: condition }
-  }
-  if (value.skill) {
+  if (value.skill !== undefined) {
     extra.skill = delegation(value.skill)
     if (!extra.skill) return invalid('skill')
   }
   if (extra.skill && value.steps?.length) return invalid('skill.steps')
   if (!extra.skill && !value.steps?.length && memory.some(m => m.op === 'recall')) extra.recallOnly = true
   if (!extra.skill && !extra.recallOnly && (!Array.isArray(value.steps) || value.steps.length < 1 || value.steps.length > 4)) return invalid('steps')
-  if ((extra.skill || extra.recallOnly) && !value.steps) value.steps = []
+  if ((extra.skill || extra.recallOnly) && value.steps === undefined) value.steps = []
   if (!Array.isArray(value.steps)) return invalid('steps')
   const steps = []
   for (const [index, action] of value.steps.entries()) {
@@ -243,7 +286,18 @@ export function parseDecision(output, trace) {
     if (!step) return invalid(field ? `${path}.${field}` : path)
     steps.push(step)
   }
-  const goal = compact(value.goal, 140)
+  let goal = compact(value.goal, 140)
+  if (!goal && (value.goal === undefined || typeof value.goal === 'string') && compact(context.goal, 140)) {
+    goal = compact(context.goal, 140)
+    note(trace, 'goal', 'inherit', '沿用当前任务已经确定的目标')
+  }
+  if (!message) {
+    const current = compact(value.strategy?.current, 140)
+    message = current || actionSummary(steps, extra.skill)
+    note(trace, 'message', 'summary', current ? '使用当前子目标补充说明' : '使用动作摘要补充说明')
+  }
+  const strategy = optionalStrategy(value.strategy, message, trace)
+  if (strategy) extra.strategy = strategy
   const check = value.check === undefined ? undefined : parseCheck(value.check)
   if (!goal) return invalid('goal')
   if (check === null) return invalid('check')
